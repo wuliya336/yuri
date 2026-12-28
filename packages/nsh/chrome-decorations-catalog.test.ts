@@ -503,8 +503,8 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     `;
     const scope: RuntimeScope = { hostID: 'local', lease: 'lease-shader' };
     const decorations = readGuiChromeDecorations([{
-      pluginId: 'acme.fluid',
-      id: 'fluid-glow',
+      pluginId: 'yuri-fluid-glow',
+      id: 'glow',
       title: 'Fluid Glow',
       chrome: { headerScrim: 'none' },
       slots: {
@@ -537,6 +537,7 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
 
     // macOS: mounts Shader with resolved uniforms, keeps inner height at 100% (no double percentage shrink), hides fallback gradient, exposes headerScrim
     const macRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'macos', lifecycleState: 'active' });
+    expect(macRt.slotMod.hasActiveChromeSlot('window.backdrop')).toBe(false);
     macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
     expect(macRt.slotMod.activeChromeHeaderScrimMode()).toBe('none');
     expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
@@ -565,11 +566,35 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     expect(macNodes.some(n => (n.props.style as Record<string, unknown>)?.height === '100%' && (n.props.style as Record<string, unknown>)?.position === 'relative')).toBe(true);
     expect(macNodes.some(n => typeof (n.props.style as Record<string, unknown>)?.backgroundImage === 'string')).toBe(false);
 
+    macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, []);
+    expect(collectNodes(macRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop' }))).toHaveLength(0);
+    expect(macRt.slotMod.activeChromeHeaderScrimMode()).toBeUndefined();
+    expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
+
     // Android: never mounts Shader and renders fallback gradient directly
     const androidRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'android', lifecycleState: 'active' });
     androidRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
     const androidNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
     expect(androidNodes.some(n => n.type === 'Shader')).toBe(false);
     expect(androidNodes.some(n => String((n.props.style as Record<string, unknown>)?.backgroundImage ?? '').includes('rgba(90, 156, 228, 0.56)'))).toBe(true);
+  });
+
+  it('expands outer containers for chrome layers with burst transform motions so Android ViewGroups never clip interactive animations', () => {
+    const androidRt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'android', lifecycleState: 'active' });
+    const heroNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'welcome.hero', active: () => true }));
+    const cottageInner = heroNodes.find(n => n.props.testID === 'chrome-layer-cottage-main');
+    const cottageInnerStyle = cottageInner?.props.style as Record<string, unknown>;
+    expect(cottageInnerStyle.width).toBe(138);
+    expect(cottageInnerStyle.height).toBe(87);
+    expect(Number(cottageInnerStyle.left)).toBeGreaterThan(0);
+    expect(Number(cottageInnerStyle.top)).toBeGreaterThan(0);
+
+    // Outer wrapper of cottage-main is wider/taller by 2 * burstPad than its interactive inner target.
+    const cottageOuter = heroNodes.find(
+      n => n.type === 'View' && Array.isArray(n.children) && n.children.includes(cottageInner),
+    );
+    const cottageOuterStyle = cottageOuter?.props.style as Record<string, unknown>;
+    expect(cottageOuterStyle.width).toBe(138 + Number(cottageInnerStyle.left) * 2);
+    expect(cottageOuterStyle.height).toBe(87 + Number(cottageInnerStyle.top) * 2);
   });
 });

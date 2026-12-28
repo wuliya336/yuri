@@ -1,15 +1,26 @@
 # Fluid Glow
 
-这是独立的 Yuri NSH Desktop GUI 插件。复制整个目录即可使用，无需安装依赖。需要支持 `shader` 和 `overlay` 的客户端。将下列条目合并到所连接服务的全局 `opencode.jsonc`，路径换成插件目录的绝对路径。
+Fluid Glow 是 Yuri Native 桌面的可选 WGSL 流体光晕插件。光晕由插件独立控制，拼豆继续使用「设置 → 通用 → 对话动态背景」。
 
-```json
+## 安装
+
+将下面的条目合并到 Yuri 所连接 OpenCode V2 服务的全局 `opencode.jsonc`，然后在 Yuri 的插件设置中重新加载。[npm 正式包](https://www.npmjs.com/package/yuri-fluid-glow)
+
+```jsonc
 {
   "plugins": [
-    ["/absolute/path/to/fluid-glow", { "speed": 0.27, "intensity": 1, "height": 33 }]
+    {
+      "package": "yuri-fluid-glow",
+      "options": { "speed": 0.27, "intensity": 1, "height": 33 }
+    }
   ]
 }
 ```
 
-启用后沿用当前主题。`speed` 为流速，设为 0 时显示静态光晕。`intensity` 为强度，设为 0 时撤销整项装饰。`height` 为窗口高度百分比。停用插件可恢复先前的背景与标题栏遮罩。
+使用默认参数时可以直接添加 `"yuri-fluid-glow"`。要固定版本，可填写 `"yuri-fluid-glow@0.1.0"`。
 
-`gui-experimental.cjs` 内含从 yuri-x 的 `desktop-chat-ambient.tsx` 提取的流体着色器、配色和静态渐变。`overlay: true` 保留用户的拼豆开关。其他插件若也占用 `window.backdrop`，仍按 Yuri 的槽位优先级择一显示。仅加载可信来源的插件和着色器。
+## 关闭光晕
+
+在「设置 → 插件」选择 `yuri-fluid-glow` 并删除。想保留安装时，也可在插件的「选项（JSON）」中将 `intensity` 设为 `0` 并保存。直接编辑全局 `opencode.jsonc` 后，可在插件详情里点「重载」。停用后恢复原来的背景与标题栏遮罩，拼豆仍遵循「对话动态背景」设置。
+
+`speed` 为流速，设为 `0` 时显示静态光晕。`height` 为光晕覆盖的窗口高度百分比。其他装饰占用 `window.backdrop` 时，按 Yuri 的槽位优先级显示。[源码及参数范围](https://github.com/yee94/yuri-plugins/tree/main/packages/yuri-fluid-glow#readme)
