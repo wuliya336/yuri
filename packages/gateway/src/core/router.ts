@@ -29,6 +29,7 @@ export interface RouteContext {
     readonly method: 'none' | 'loopback' | 'cookie' | 'bearer' | 'pairing' | 'url-token';
     readonly clientId?: string;
     readonly usesRelay?: boolean;
+    readonly projectPickerOwner?: boolean;
     readonly sessionToken?: string;
   };
 }

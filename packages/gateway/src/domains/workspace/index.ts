@@ -75,6 +75,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     fetchImpl,
     terminalDelegate: options.terminalDelegate,
     githubFactory: options.githubFactory,
+    registrationDirectory: fs.registrationDirectory,
     assertPreviewFileAllowed: fs.assertPreviewFileAllowed,
   });
   const terminal = options.terminalDelegate

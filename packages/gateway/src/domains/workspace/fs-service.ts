@@ -12,6 +12,7 @@ import type { NativeEngineService } from '../../core/native-engine.ts';
 import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { localProjects, projectRoots, writeFileAtomic, type SettingsStore } from '../config/settings-store.ts';
 import { body, fail, json, required, route, text } from './http.ts';
+import { projectDestination, registerProjectPicker, registrationDirectory } from './project-picker.ts';
 
 export const EXEC_JOB_TTL_MS = 30 * 60 * 1000;
 export const OUTSIDE_FILE_GRANT_TTL_MS = 10 * 60 * 1000;
@@ -132,15 +133,28 @@ export function createFsService({ config, native, settings, now = () => Date.now
   };
 
   /** Settings, keys and databases in the data dir stay private even when a workspace root contains them. */
-  const isHostPrivate = async (canonical: string): Promise<boolean> => {
+  const isHostPrivate = async (canonical: string, resolveRoot = canonicalize): Promise<boolean> => {
     // Default macOS and Windows volumes ignore case, so the denial must too.
     const fold = (value: string) => (process.platform === 'linux' ? value : value.toLowerCase());
     const candidate = fold(canonical);
-    const within = async (root: string) => isWithin(fold(await canonicalize(root)), candidate);
-    if (candidate === fold(await canonicalize(config.settingsPath))) return true;
+    const within = async (root: string) => isWithin(fold(await resolveRoot(root)), candidate);
+    if (candidate === fold(await resolveRoot(config.settingsPath))) return true;
     if (!(await within(config.dataDir))) return false;
     for (const root of dataDirectories(READABLE_DATA_DIRS)) if (await within(root)) return false;
     return true;
+  };
+
+  const pickerPrivateCheck = () => {
+    const roots = new Map<string, Promise<string>>();
+    const resolveRoot = (root: string) => {
+      let resolved = roots.get(root);
+      if (!resolved) {
+        resolved = canonicalize(root);
+        roots.set(root, resolved);
+      }
+      return resolved;
+    };
+    return (target: string) => isHostPrivate(target, resolveRoot);
   };
 
   const withinWorkspace = async (canonical: string, dataDirs: string[]): Promise<boolean> => {
@@ -279,24 +293,29 @@ export function createFsService({ config, native, settings, now = () => Date.now
     }
   };
 
-  const cloneRepository = async (remote: string, destination: string, identity?: { userName?: string; userEmail?: string }) => {
+  const cloneRepository = async (remote: string, destination: string, identity?: { userName?: string; userEmail?: string },
+    pickerTarget?: (target: string) => Promise<string>) => {
     let target = expandPath(destination);
     const inferred = (remote.split(/[?#]/, 1)[0] ?? '').match(/([^/:]+?)(?:\.git)?\/?$/)?.[1] ?? '';
     const intoDirectory = /[\\/]$/.test(destination) || (await fsp.stat(target).catch(() => null))?.isDirectory();
     if (intoDirectory) {
-      if (!inferred || inferred === '.' || inferred === '..') {
+      if (!inferred || inferred === '.' || inferred === '..' || (pickerTarget && /[\\/]/.test(inferred))) {
         throw fail(400, 'validation_error', 'Could not infer repository directory name from URL');
       }
       target = path.join(target, inferred);
     }
-    const parent = await canonicalize(path.dirname(target));
-    if ((await isHostPrivate(parent))
-      || !((await withinRuntimeDirectory(parent)) || (await withinWorkspace(parent, WRITABLE_DATA_DIRS)))) {
-      throw outsideWorkspace();
+    if (pickerTarget) {
+      target = await pickerTarget(target);
+    } else {
+      const parent = await canonicalize(path.dirname(target));
+      if ((await isHostPrivate(parent))
+        || !((await withinRuntimeDirectory(parent)) || (await withinWorkspace(parent, WRITABLE_DATA_DIRS)))) {
+        throw outsideWorkspace();
+      }
+      target = path.join(parent, path.basename(target));
+      if (await fsp.lstat(target).catch(() => null)) throw fail(409, 'destination_exists', 'Destination path already exists');
+      await fsp.mkdir(path.dirname(target), { recursive: true });
     }
-    target = path.join(parent, path.basename(target));
-    if (await fsp.lstat(target).catch(() => null)) throw fail(409, 'destination_exists', 'Destination path already exists');
-    await fsp.mkdir(path.dirname(target), { recursive: true });
     const run = (args: string[], cwd: string) =>
       new Promise<string>((resolve, reject) => {
         execFile('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
@@ -634,6 +653,12 @@ export function createFsService({ config, native, settings, now = () => Date.now
       });
     }));
 
+    const prepareDestination = (target: string) => projectDestination(target, pickerPrivateCheck(), canonicalize);
+    registerProjectPicker(router, pickerPrivateCheck, prepareDestination, async (destination, remote, identityId) => {
+      const identity = text(identityId) ? await options.resolveIdentity?.(text(identityId)) : undefined;
+      return json(await cloneRepository(remote, destination, identity, prepareDestination));
+    });
+
     router.post('/api/fs/clone', route(async (ctx) => {
       const input = await body(ctx);
       const identity = text(input.gitIdentityId) ? await options.resolveIdentity?.(text(input.gitIdentityId)) : undefined;
@@ -649,6 +674,7 @@ export function createFsService({ config, native, settings, now = () => Date.now
   };
 
   return {
+    registrationDirectory: (ctx: RouteContext, value: unknown) => registrationDirectory(ctx, value, pickerPrivateCheck(), authorizeRead),
     mintOutsideFileGrant,
     authorizeMutation,
     authorizeRead,

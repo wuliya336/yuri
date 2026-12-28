@@ -38,6 +38,7 @@ export interface ProjectsDeps {
   readonly githubFactory?: (token: string) => Octokit;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
+  readonly registrationDirectory?: (ctx: RouteContext, value: unknown) => Promise<string>;
   readonly assertPreviewFileAllowed?: (canonicalPath: string) => Promise<void>;
 }
 
@@ -72,11 +73,12 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
     return [...new Set(await Promise.all(value.map((entry) => directory(entry, 'paths'))))];
   };
 
-  const register = async (input: Body) => {
+  const register = async (input: Body, ctx?: RouteContext) => {
     const label = input.label === undefined ? undefined : required(input.label, 'label').slice(0, 80);
     let paths: string[] | undefined;
     let primary: string;
     let id: string;
+    const picker = ctx && !Array.isArray(input.paths);
     const workspace = Array.isArray(input.paths)
       && (input.paths.length !== 1 || input.createWorkspace === true || input.workspace === true);
     if (workspace) {
@@ -95,15 +97,27 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
       primary = paths[0] ?? path.join(config.dataDir, 'workspaces', id);
       await fsp.mkdir(primary, { recursive: true });
     } else {
-      primary = await directory(Array.isArray(input.paths) ? input.paths[0] : input.path, 'path');
+      if (picker) {
+        if (!deps.registrationDirectory) throw fail(403, 'project_picker_restricted');
+        primary = await deps.registrationDirectory(ctx, input.path);
+      } else {
+        primary = await directory(Array.isArray(input.paths) ? input.paths[0] : input.path, 'path');
+      }
       id = projectIdFromPath(primary);
     }
+    const requestedPath = picker ? path.resolve(text(input.path)) : undefined;
     let created = false;
     let project: LocalProject | undefined;
     const next = await settings.persist((current) => {
       const all = Array.isArray(current.projects) ? (current.projects as Settings[]) : [];
-      project = localProjects(current).find((entry) => entry.id === id || (!paths && !entry.paths && entry.path === primary));
-      if (project) return {};
+      project = localProjects(current).find((entry) => {
+        if (entry.id === id) return true;
+        if (paths || entry.id.startsWith('ws_')) return false;
+        if (!requestedPath) return !entry.paths && entry.path === primary;
+        if (entry.paths && entry.paths.length !== 1) return false;
+        return path.isAbsolute(entry.path) && (path.relative(entry.path, primary) === '' || path.relative(entry.path, requestedPath) === '');
+      });
+      if (project) return picker && input.activate === true ? { activeProjectId: project.id } : {};
       created = true;
       project = { id, path: primary, ...(paths ? { paths } : {}), ...(label ? { label } : {}), addedAt: now(), lastOpenedAt: now() };
       return {
@@ -111,7 +125,7 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
         ...(input.activate === true ? { activeProjectId: project.id } : {}),
       };
     });
-    return { project: project!, created, settings: next };
+    return { project: project!, created, settings: next, ...(requestedPath ? { requestedPath } : {}) };
   };
 
   const updateProject = async (projectId: string, change: (project: LocalProject) => Promise<LocalProject> | LocalProject) => {
@@ -525,7 +539,7 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
       return json({ success: true });
     }));
     router.post('/api/yuri/workspaces', route(async (ctx) => {
-      const result = await register(await body(ctx));
+      const result = await register(await body(ctx), ctx);
       return json(result, result.created ? 201 : 200);
     }));
     router.patch('/api/yuri/workspaces/:projectId', route(async (ctx) => json(await updateWorkspace(ctx.params.projectId!, await body(ctx)))));

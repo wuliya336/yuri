@@ -137,6 +137,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `desktop-schedules.tsx` | 桌面计划的运行记录在任务编辑器共用的右侧栏打开。切换记录时更新侧栏，关闭运行详情时恢复原先的任务详情或编辑草稿。 |
 | `projects*.ts*` | 项目/工作树与会话目录、目录注册/克隆、全局搜索及独立失败恢复 |
 | `search-recents.ts` | 移动大搜与 PC 命令面板共用的最近搜索，存于 Host 设置 `recentSearches` 并多端同步 |
+| `projects-directory.tsx` | 手机、宽屏页和桌面命令面板共享目录控制器。通过所选 Host 的 `/api/projects/roots` 和 `/api/projects/directories` 浏览，Windows 盘符仅用于导航。仅在根接口返回 403 `project_picker_restricted` 或 404/405 时使用同一 Host 的受限 `/api/fs` 路由。单目录通过 `/api/yuri/workspaces` 注册，核实请求路径、回执中的实际路径和活动项目后发布目录，允许符号链接与实际路径不同。仅显式创建且确认目标或父目录缺失时建目录，创建或克隆后重试先验证目标。远程项目保留 Hub `/projects` 链接流程。 |
 | `projects-remote-catalog.ts` / `projects-remote-list.tsx` | 读取 Hub 项目目录、目标 Host 摘要和分页，投影所属会话、任务与文件夹，并承接远程项目操作 |
 | `projects-worktree-form.ts` | 单个打开表单的独立草稿、Host 隔离的成功源分支偏好、默认值/名称碰撞与有界字段预校验；创建仍归 Projects controller |
 | `projects-worktree-picker.tsx` / `projects-worktree-branches.ts` | 源/现有分支共用 picker，适配 Web 模糊相关度与匹配/其他分组，呈现读取状态与显式重读；不持有网络或草稿 |

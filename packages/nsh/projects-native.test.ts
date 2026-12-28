@@ -778,7 +778,7 @@ test('native project clone keeps input after registry conflict and retry does no
     'await app.type("id:projects-clone-url", "https://repo.example/team/repo");',
     'const input = app.value("id:projects-clone-url");',
     'await app.press("id:projects-directory-submit");',
-    'await app.waitFor("text:Error: HTTP 409: Fixture registry conflict");',
+    'await app.waitFor("text:HTTP 409: Fixture registry conflict");',
     'expect(app.value("id:projects-clone-url")).toBe(input);',
     'await app.press("id:projects-directory-submit");',
     'await app.waitFor("text:Draft: /workspace/new-repo");',

@@ -167,7 +167,7 @@ test('production new-session project picker adds a brand new project and switche
     'await app.waitFor("id:new-session-remote-host");',
     'await app.press("id:new-session-model");',
     'await app.waitFor("text:Remote model only");',
-  ]);
+  ], 'android');
 }, 95_000);
 
 test('production model picker writes the existing session selection to the target machine', () => {
@@ -186,8 +186,8 @@ test('production Projects opens a local new-session page without POST and Back/r
   run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
     'await app.waitFor("text:Native draft project");',
     'await app.press("id:projects-menu-fixture-project");',
-    'await app.waitFor("id:projects-option-newSession");',
-    'await app.press("id:projects-option-newSession");',
+    'await app.waitFor("id:projects-menu-fixture-project-item-newSession");',
+    'await app.press("id:projects-menu-fixture-project-item-newSession");',
     'await app.waitFor("id:new-session-composer");',
     'await app.press("id:new-session-production-audit");',
     'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0");',
@@ -195,8 +195,8 @@ test('production Projects opens a local new-session page without POST and Back/r
     'await app.back();',
     'await app.waitFor("id:projects-menu-fixture-project");',
     'await app.press("id:projects-menu-fixture-project");',
-    'await app.waitFor("id:projects-option-newSession");',
-    'await app.press("id:projects-option-newSession");',
+    'await app.waitFor("id:projects-menu-fixture-project-item-newSession");',
+    'await app.press("id:projects-menu-fixture-project-item-newSession");',
     'await app.waitFor("id:new-session-composer");',
     'await app.waitUntil(() => app.value("id:new-session-composer") === "Production Projects draft survives Back");',
     'await app.press("id:new-session-production-audit");',

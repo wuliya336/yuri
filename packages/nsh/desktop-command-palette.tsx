@@ -1,3 +1,4 @@
+import { isDesktopLocalMachineConnection } from './desktop-file-preview';
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
@@ -13,7 +14,7 @@ import { app, loadConnections, refresh, sessionIndexCheckouts } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
 import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { list, nameOf, record, text, unwrap, type Project, type Session } from './model';
-import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
+import { createProjectDirectoryController, normalizeProjectPath, projectDirectoryLocation } from './projects-directory';
 import { createRemoteProjectsList } from './projects-remote-list';
 import {
   mergeSearchConversations,
@@ -2541,7 +2542,7 @@ export function parseRecentRepositoriesResponse(raw: unknown): DesktopRecentRepo
     const row = record(item);
     const rawPath = text(row.path).trim();
     if (!rawPath) continue;
-    const normalized = normalizePath(rawPath) ?? '';
+    const normalized = normalizeProjectPath(rawPath);
     if (!normalized || seen.has(normalized)) continue;
     seen.add(normalized);
     result.push({
@@ -2561,11 +2562,11 @@ export function collectAddedProjectPaths(
   for (const project of projects) {
     if (includeWorkspace) {
       for (const attached of getWorkspacePaths(project)) {
-        const normalized = normalizePath(attached);
+        const normalized = normalizeProjectPath(attached);
         if (normalized) result.add(normalized);
       }
     } else if (isSingleProjectEntry(project)) {
-      const normalized = normalizePath(project.path);
+      const normalized = normalizeProjectPath(project.path);
       if (normalized) result.add(normalized);
     }
   }
@@ -2580,7 +2581,7 @@ export function filterVisibleRecentRepositories(
   const added = collectAddedProjectPaths(projects, { includeWorkspaceMembers: true });
   const filtered: DesktopRecentRepository[] = [];
   for (const repo of repositories) {
-    const key = normalizePath(repo.path);
+    const key = normalizeProjectPath(repo.path);
     if (!key || added.has(key)) continue;
     filtered.push(repo);
     if (filtered.length >= limit) break;
@@ -2594,16 +2595,16 @@ export function isDefaultDirectoryQuery(input: string): boolean {
 }
 
 export function parentDirectoryPath(absPath: string): string {
-  const normalized = normalizePath(absPath) ?? '';
+  const normalized = normalizeProjectPath(absPath);
   if (!normalized || normalized === '/') return '/';
   const idx = normalized.lastIndexOf('/');
   if (idx <= 0) return '/';
-  return normalized.slice(0, idx);
+  return idx === 2 && normalized[1] === ':' ? normalized.slice(0, 3) : normalized.slice(0, idx);
 }
 
 export function formatBrowseDirectoryDisplay(absPath: string, home: string): string {
-  const normalized = normalizePath(absPath) ?? '';
-  const normalizedHome = normalizePath(home) ?? '';
+  const normalized = normalizeProjectPath(absPath);
+  const normalizedHome = normalizeProjectPath(home);
   if (!normalized) return '';
   if (normalizedHome && normalized === normalizedHome) return '~/';
   if (normalizedHome && normalized.startsWith(`${normalizedHome}/`)) {
@@ -2616,11 +2617,11 @@ export function formatRecentRepositoryDisplay(
   repoPath: string,
   home: string,
 ): { name: string; parentDisplay: string } {
-  const normalized = normalizePath(repoPath) ?? repoPath;
+  const normalized = normalizeProjectPath(repoPath) || repoPath;
   const sep = normalized.lastIndexOf('/');
   const name = sep >= 0 ? normalized.slice(sep + 1) || normalized : normalized;
-  const parent = sep > 0 ? normalized.slice(0, sep) : '/';
-  const normalizedHome = normalizePath(home) ?? '';
+  const parent = parentDirectoryPath(normalized);
+  const normalizedHome = normalizeProjectPath(home);
   let parentDisplay = parent;
   if (normalizedHome && parent === normalizedHome) {
     parentDisplay = '~';
@@ -2637,7 +2638,7 @@ export function buildAddProjectBrowseRows(params: {
   isRemote: boolean;
 }): DesktopAddProjectBrowseRow[] {
   const rows: DesktopAddProjectBrowseRow[] = [];
-  const normalizedParent = normalizePath(params.parentPath) ?? '';
+  const normalizedParent = normalizeProjectPath(params.parentPath);
   if (normalizedParent && normalizedParent !== '/') {
     rows.push({
       type: 'up',
@@ -2647,7 +2648,7 @@ export function buildAddProjectBrowseRows(params: {
     });
   }
   for (const entry of params.entries) {
-    const normalized = normalizePath(entry.path) ?? entry.path;
+    const normalized = normalizeProjectPath(entry.path) || entry.path;
     rows.push({
       type: 'directory',
       key: `dir:${entry.path}`,
@@ -2664,7 +2665,7 @@ export function resolveAddProjectTargetPath(params: {
   input: string;
   home: string;
 }): string {
-  const selected = normalizePath(params.selectedRecentPath);
+  const selected = normalizeProjectPath(params.selectedRecentPath);
   if (selected) return selected;
   return projectDirectoryLocation(params.input, params.home).target;
 }
@@ -2688,6 +2689,7 @@ export function mapAddProjectError(
   const knownLocalized = new Set<string>([
     t('workspace.create.nameRequired'),
     t('directoryExplorerDialog.toast.selectValidDirectoryPath'),
+    t('directoryExplorerDialog.toast.accessDenied'),
     t('directoryExplorerDialog.toast.cloneUrlRequired'),
     t('directoryExplorerDialog.toast.unableToAccessDirectory'),
     t('directoryExplorerDialog.toast.failedToAddProject'),
@@ -2853,6 +2855,7 @@ export function DesktopAddProjectDialog() {
       !c.workspace() &&
       !c.clone() &&
       !c.remoteTarget() &&
+      !c.atRoots() &&
       isDefaultDirectoryQuery(c.input()) &&
       visibleRecentRepos().length > 0
     );
@@ -2891,6 +2894,7 @@ export function DesktopAddProjectDialog() {
   const effectiveTargetPath = computed(() => {
     const c = ctrl();
     if (!c) return '';
+    if (c.atRoots()) return '';
     return resolveAddProjectTargetPath({
       selectedRecentPath: state.selectedRecentPath(),
       input: c.input(),
@@ -2921,6 +2925,7 @@ export function DesktopAddProjectDialog() {
   const currentBrowseDisplay = computed(() => {
     const c = ctrl();
     if (!c) return '';
+    if (c.atRoots()) return '';
     return formatBrowseDirectoryDisplay(c.location().parent || c.listedPath(), c.home());
   });
 
@@ -2961,12 +2966,20 @@ export function DesktopAddProjectDialog() {
     });
   }
 
+  const isFilesystemRoot = (path: string) => path === '/' || /^[A-Za-z]:\/$/.test(path);
+  const currentDirectory = computed(() => {
+    const c = ctrl();
+    if (!c || c.atRoots() || c.loading() || c.browseError()) return '';
+    const path = c.location().parent;
+    return path === c.listedPath() && !isFilesystemRoot(path) ? path : '';
+  });
+
   const canSubmitPrimary = computed(() => {
     const c = ctrl();
     if (!c || isBusy()) return false;
     if (c.workspace()) return c.canAddWorkspace();
     const target = effectiveTargetPath();
-    if (!target || !c.home()) return false;
+    if (!target || !c.home() || isFilesystemRoot(target)) return false;
     if (isTargetAlreadyAdded()) return false;
     if (c.clone() && !c.remote().trim()) return false;
     return true;
@@ -2983,6 +2996,7 @@ export function DesktopAddProjectDialog() {
     if (c.workspace()) return t('workspace.create.submit');
     if (isTargetAlreadyAdded()) return t('directoryExplorerDialog.actions.alreadyAdded');
     if (c.clone()) return t('directoryExplorerDialog.actions.cloneAndAdd');
+    if (!state.selectedRecentPath() && c.createTarget()) return t('directoryExplorerDialog.actions.createAndAdd');
     return t('desktopHostSwitcher.actions.add');
   });
 
@@ -3009,10 +3023,10 @@ export function DesktopAddProjectDialog() {
     await refresh();
     desktopState.addProjectDialogOpen.set(false);
     if (added.remote) return;
-    const normalizedAdded = normalizePath(added.path) ?? '';
+    const normalizedAdded = normalizeProjectPath(added.path);
     const matched = app.projects().find(proj => {
       if (added.id && proj.id === added.id) return true;
-      return !!normalizedAdded && (normalizePath(proj.path) ?? '') === normalizedAdded;
+      return !!normalizedAdded && normalizeProjectPath(proj.path) === normalizedAdded;
     });
     if (matched) {
       desktopOpenNewSession(matched, matched.path);
@@ -3053,8 +3067,9 @@ export function DesktopAddProjectDialog() {
       await submitWorkspace();
       return;
     }
-    const normalized = normalizePath(targetPath) ?? '';
-    if (!normalized) {
+    if (c.atRoots()) return;
+    const normalized = normalizeProjectPath(targetPath);
+    if (!normalized || isFilesystemRoot(normalized)) {
       setDialogError(t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
       return;
     }
@@ -3062,7 +3077,7 @@ export function DesktopAddProjectDialog() {
 
     const remoteTarget = c.remoteTarget();
     if (remoteTarget) {
-      const added = await c.addRemoteProject(normalized);
+      const added = await c.addRemoteProject(normalized, !!options.quick);
       if (added && c.current()) {
         if (options.quick) {
           await refresh();
@@ -3093,29 +3108,47 @@ export function DesktopAddProjectDialog() {
     }
   }
 
+  function resetBrowseSelection(showFolders = true) {
+    lastRecentClick = null;
+    setState({ dialogError: '', dialogErrorContext: null, selectedRecentPath: '', showFolders, highlightedIndex: 0 });
+  }
+
+  function browseShortcut(destination: 'home' | 'drives') {
+    const c = ctrl();
+    if (!c || isBusy()) return;
+    resetBrowseSelection();
+    if (destination === 'home') c.navigate(c.home());
+    else c.openRoots();
+  }
+
+  const canPickDirectory = computed(() => {
+    const c = ctrl();
+    return !!c && !c.clone() && isDesktopLocalMachineConnection(app.connection(), c.remoteTarget());
+  });
+
   async function handleOpenInFinder() {
     const c = ctrl();
-    if (!c || isBusy() || c.clone() || c.remoteTarget()) return;
+    if (!c || isBusy() || !canPickDirectory() || !desktopState.addProjectDialogOpen()) return;
+    const connection = app.connection();
+    const stillCurrent = () => desktopState.addProjectDialogOpen() && ctrl() === c && c.current()
+      && app.connection() === connection && canPickDirectory();
     setState({ dialogError: '', dialogErrorContext: null, openingFinder: true });
     try {
       const res = await native<{ path?: string | null }>('desktop.pickDirectory');
-      if (!c.current()) return;
-      const picked = normalizeWorkspacePath(res?.path ?? '');
+      if (!stillCurrent()) return;
+      const picked = normalizeProjectPath(res?.path ?? '');
       if (!picked) return;
-      if (c.workspace()) {
-        if (!c.workspacePaths().includes(picked)) {
-          c.toggleWorkspacePath(picked);
-        }
-      } else {
-        setState({ selectedRecentPath: '', showFolders: true });
-      }
+      resetBrowseSelection();
       c.navigate(picked);
+      if (c.workspace() && !isFilesystemRoot(picked) && !c.workspacePaths().includes(normalizeWorkspacePath(picked))) {
+        c.toggleWorkspacePath(picked);
+      }
     } catch {
-      if (c.current()) {
+      if (stillCurrent()) {
         setDialogError(mapAddProjectError('', 'picker'), 'picker');
       }
     } finally {
-      setState('openingFinder', false);
+      if (ctrl() === c) setState('openingFinder', false);
     }
   }
 
@@ -3168,8 +3201,8 @@ export function DesktopAddProjectDialog() {
   function handleUseCurrentDirectory() {
     const c = ctrl();
     if (!c || isBusy()) return;
-    const currentDir = normalizePath(c.listedPath() || c.location().parent) ?? '';
-    if (!currentDir || c.browseError()) return;
+    const currentDir = currentDirectory();
+    if (!currentDir) return;
     setState('dialogError', '');
     if (c.workspace()) {
       if (!c.workspacePaths().includes(currentDir)) {
@@ -3177,7 +3210,7 @@ export function DesktopAddProjectDialog() {
       }
       return;
     }
-    setState('selectedRecentPath', '');
+    resetBrowseSelection();
     c.navigate(currentDir);
   }
 
@@ -3204,7 +3237,7 @@ export function DesktopAddProjectDialog() {
 
   function handleDialogSubmitPrimary() {
     const c = ctrl();
-    if (!c || isBusy()) return;
+    if (!c || !canSubmitPrimary()) return;
     setState({ machineMenuOpen: false, identityMenuOpen: false });
     if (c.workspace()) {
       void submitWorkspace();
@@ -3235,7 +3268,7 @@ export function DesktopAddProjectDialog() {
   function openBrowseRow(row: DesktopAddProjectBrowseRow) {
     const c = ctrl();
     if (!c || isBusy()) return;
-    setState({ dialogError: '', selectedRecentPath: '' });
+    resetBrowseSelection(state.showFolders());
     if (row.type === 'up') c.parent();
     else c.navigate(row.path);
   }
@@ -3815,6 +3848,32 @@ export function DesktopAddProjectDialog() {
                 backgroundColor: 'transparent',
               }}
             />
+            <If when={ctrl()?.roots().some(root => root !== '/') === true}>
+              <Button
+                testID="desktop-add-project-drives"
+                disabled={isBusy() || ctrl()?.atRoots() === true}
+                style={{ height: 24, paddingHorizontal: 6, borderRadius: 6, justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                onPress={() => browseShortcut('drives')}
+              >
+                <Text style={{ fontSize: 11, color: p().foreground }}>
+                  {t('directoryExplorerDialog.browse.drives')}
+                </Text>
+              </Button>
+            </If>
+            <If when={!!ctrl()?.home()}>
+              <Button
+                testID="desktop-add-project-home"
+                disabled={isBusy()}
+                style={{ height: 24, paddingHorizontal: 6, borderRadius: 6, justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                onPress={() => browseShortcut('home')}
+              >
+                <Text style={{ fontSize: 11, color: p().foreground }}>
+                  {t('directoryExplorerDialog.browse.home')}
+                </Text>
+              </Button>
+            </If>
             <Button
               testID="desktop-add-project-show-hidden"
               disabled={isBusy()}
@@ -4135,7 +4194,7 @@ export function DesktopAddProjectDialog() {
                     flexShrink: 0,
                   }}
                 >
-                  {t('directoryExplorerDialog.browse.directories')}
+                  {ctrl()?.atRoots() ? t('directoryExplorerDialog.browse.drives') : t('directoryExplorerDialog.browse.directories')}
                 </Text>
                 <Text
                   style={{
@@ -4148,7 +4207,7 @@ export function DesktopAddProjectDialog() {
                 >
                   {currentBrowseDisplay()}
                 </Text>
-                <If when={!!(ctrl()?.listedPath() || ctrl()?.location().parent) && !ctrl()?.browseError()}>
+                <If when={!!currentDirectory()}>
                   <Button
                     testID="desktop-add-project-use-current"
                     disabled={isBusy() || ctrl()?.loading() === true}
@@ -4249,7 +4308,7 @@ export function DesktopAddProjectDialog() {
                               </Text>
                             </Button>
 
-                            <If when={row().type === 'directory'}>
+                            <If when={row().type === 'directory' && !ctrl()?.atRoots()}>
                               <If
                                 when={ctrl()?.workspace() === true}
                                 else={() => (
@@ -4389,7 +4448,7 @@ export function DesktopAddProjectDialog() {
               flexShrink: 0,
             }}
           >
-            <If when={ctrl()?.clone() !== true && !ctrl()?.remoteTarget()}>
+            <If when={canPickDirectory()}>
               <Button
                 testID="desktop-add-project-open-finder"
                 disabled={isBusy()}
@@ -4462,13 +4521,7 @@ export function DesktopAddProjectDialog() {
                   : undefined
               }
               activeStyle={canSubmitPrimary() ? DESKTOP_GLASS_PILL_ACTIVE_STYLE : undefined}
-              onPress={() => {
-                if (ctrl()?.workspace()) {
-                  void submitWorkspace();
-                } else {
-                  void submitTarget(effectiveTargetPath());
-                }
-              }}
+              onPress={handleDialogSubmitPrimary}
             >
               <If when={ctrl()?.pending() === true}>
                 <DesktopSpinner size={12} color={p().foreground} />

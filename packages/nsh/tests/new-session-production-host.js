@@ -32,6 +32,7 @@ export function createHost(options = {}) {
         ]);
         if (input.path === '/api/session/existing-remote') return ok({ id: 'existing-remote', directory: remoteProject.path });
       }
+      if (input.path === '/api/projects/roots') return { status: 403, body: { error: 'project_picker_restricted', code: 'project_picker_restricted' } };
       if (input.path === '/api/fs/home') return { status: 200, body: { home: '/remote-home' } };
       if (input.path === '/api/fs/list?path=%2Fremote-home') return { status: 200, body: { entries: [{ name: 'new-project', path: '/remote-home/new-project', isDirectory: true }] } };
       if (input.path === '/api/fs/list?path=%2Fremote-home%2Fnew-project') return { status: 200, body: { entries: [] } };

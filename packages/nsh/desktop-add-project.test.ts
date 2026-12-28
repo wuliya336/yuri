@@ -35,6 +35,7 @@ type PaletteExports = Pick<
 >;
 
 let mod: PaletteExports;
+let directory: Pick<typeof import('./projects-directory'), 'normalizeProjectPath' | 'projectDirectoryLocation'>;
 let paletteSource = '';
 
 beforeAll(() => {
@@ -49,23 +50,14 @@ beforeAll(() => {
     },
   }).outputText;
 
-  const projectDirectoryLocation = (input: string, home: string) => {
-    const normalize = (p: string) => normalizePath(p) ?? '';
-    const v = input.trim().replace(/\\/g, '/');
-    const abs = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
-    const sep = abs.lastIndexOf('/');
-    return {
-      target: abs ? normalize(abs) : '',
-      parent: abs.endsWith('/')
-        ? normalize(abs)
-        : sep === 0
-          ? '/'
-          : sep > 0
-            ? normalize(abs.slice(0, sep))
-            : '',
-      filter: abs.endsWith('/') ? '' : abs.slice(sep + 1),
-    };
-  };
+  const directorySource = readFileSync(path.join(dir, 'projects-directory.tsx'), 'utf8');
+  const compiledDirectory = ts.transpileModule(directorySource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  directory = vm.runInNewContext(compiledDirectory + '\nexports', {
+    exports: {},
+    require: (id: string) => id === '../ui/src/lib/pathNormalization' ? { normalizePath } : {},
+  });
 
   const exportsObj: Record<string, unknown> = {};
   const noop = () => {};
@@ -78,6 +70,7 @@ beforeAll(() => {
     });
   };
   const imports: Record<string, unknown> = {
+    './desktop-file-preview': { isDesktopLocalMachineConnection: (connection: unknown, remote: unknown) => !connection && !remote },
     './desktop-window-keyboard': { desktopWindowAcceptsKeys: () => true },
     nsh: {
       cleanup: noop,
@@ -124,7 +117,8 @@ beforeAll(() => {
     },
     './projects-directory': {
       createProjectDirectoryController: () => ({}),
-      projectDirectoryLocation,
+      normalizeProjectPath: directory.normalizeProjectPath,
+      projectDirectoryLocation: directory.projectDirectoryLocation,
     },
     './projects-remote-list': {
       createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }),
@@ -271,6 +265,9 @@ describe('DesktopAddProjectDialog path resolution and display helpers', () => {
     expect(mod.parentDirectoryPath('/Users/alice/dev')).toBe('/Users/alice');
     expect(mod.parentDirectoryPath('/Users')).toBe('/');
     expect(mod.parentDirectoryPath('/')).toBe('/');
+    expect(mod.parentDirectoryPath('F:/dir')).toBe('F:/');
+    expect(mod.formatBrowseDirectoryDisplay('F:/', 'C:/Users/alice')).toBe('F:/');
+    expect(mod.formatRecentRepositoryDisplay('F:/repo', '')).toEqual({ name: 'repo', parentDisplay: 'F:/' });
   });
 });
 
@@ -454,24 +451,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       return true;
     };
 
-    const normalize = (p: string) => normalizePath(p) ?? '';
-    const projectDirectoryLocation = (input: string, home: string) => {
-      const v = input.trim().replace(/\\/g, '/');
-      const abs = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
-      const sep = abs.lastIndexOf('/');
-      return {
-        target: abs ? normalize(abs) : '',
-        parent: abs.endsWith('/')
-          ? normalize(abs)
-          : sep === 0
-            ? '/'
-            : sep > 0
-              ? normalize(abs.slice(0, sep))
-              : '',
-        filter: abs.endsWith('/') ? '' : abs.slice(sep + 1),
-      };
-    };
-
+    const { normalizeProjectPath, projectDirectoryLocation } = directory;
     const inputSig = rt.signal('~/');
     const entriesSig = rt.signal([
       { name: 'alpha', path: '/Users/alice/alpha' },
@@ -492,14 +472,20 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     const missingPathSig = rt.signal('');
     const loadingSig = rt.signal(false);
     const navigateSpy = vi.fn((p: string) => {
-      inputSig.set(`${normalize(p)}/`);
+      const normalized = normalizeProjectPath(p);
+      inputSig.set(normalized.endsWith('/') ? normalized : normalized + '/');
     });
     const parentSpy = vi.fn(() => {
       inputSig.set('/Users/');
     });
     const addSpy = vi.fn(async (p: string) => ({ id: 'proj_1', path: p }));
 
+    const roots = ['C:/', 'F:/'];
     const controller = {
+      roots: () => roots,
+      atRoots: () => inputSig() === '',
+      openRoots: () => inputSig.set(''),
+      createTarget: () => inputSig() === '~/nope',
       input: inputSig,
       entries: entriesSig,
       home: homeSig,
@@ -524,6 +510,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       current: () => true,
       location: () => projectDirectoryLocation(inputSig(), homeSig()),
       visibleEntries: () => {
+        if (!inputSig()) return roots.map(path => ({ name: path, path }));
         const loc = projectDirectoryLocation(inputSig(), homeSig());
         if (listedPathSig() !== loc.parent) return [];
         return entriesSig().filter(e => e.name.toLowerCase().startsWith(loc.filter.toLowerCase()));
@@ -541,11 +528,13 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       chooseMachine: () => {},
       openMachinePicker: () => {},
       toggleWorkspace: () => workspaceSig.set(!workspaceSig()),
-      toggleWorkspacePath: () => {},
+      toggleWorkspacePath: vi.fn((path: string) => workspacePathsSig.set([...workspacePathsSig(), path])),
       loadIdentities: async () => {},
       dispose: () => {},
     };
 
+    const connection = rt.signal<{ transport: string } | null>(null);
+    const pickDirectory = vi.fn(async () => ({ path: 'F:/picked' }));
     const addProjectDialogOpen = rt.signal(true);
     const createElement = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
       type,
@@ -601,6 +590,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     const exportsObj: Record<string, unknown> = {};
     const noop = () => {};
     const imports: Record<string, unknown> = {
+      './desktop-file-preview': { isDesktopLocalMachineConnection: (connection: unknown, remote: unknown) => !connection && !remote },
       './desktop-window-keyboard': { desktopWindowAcceptsKeys: () => true },
       nsh: {
         cleanup: rt.cleanup,
@@ -646,10 +636,10 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
           return [getters, set];
         },
       },
-      './runtime': { native: async () => ({}), bindRemoteRequest: () => async () => ({}) },
+      './runtime': { native: pickDirectory, bindRemoteRequest: () => async () => ({}) },
       './settings': { SETTINGS_ENTRIES: [] },
       './state': {
-        app: { projects: rt.signal([]), sessions: rt.signal([]), connection: rt.signal(null), runtimeScope: () => null },
+        app: { projects: rt.signal([]), sessions: rt.signal([]), connection, runtimeScope: () => null },
         loadConnections: async () => {},
         refresh: async () => {},
         switchConnection: async () => {},
@@ -664,6 +654,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       },
       './projects-directory': {
         createProjectDirectoryController: () => controller,
+        normalizeProjectPath,
         projectDirectoryLocation,
       },
       './projects-remote-list': {
@@ -831,6 +822,32 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     expect(navigateSpy).toHaveBeenCalledWith('/Users/alice/workspace');
     expect(addSpy).not.toHaveBeenCalled();
 
+    const picker = findByTestID(rawTree, 'desktop-add-project-open-finder')!;
+    const pick = picker.props.onPress as () => void;
+    navigateSpy.mockClear();
+    pick();
+    connection.set({ transport: 'ssh' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(navigateSpy).not.toHaveBeenCalled();
+    pick();
+    expect(pickDirectory).toHaveBeenCalledTimes(1);
+    connection.set(null);
+    pick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(navigateSpy).toHaveBeenCalledWith('F:/picked');
+    expect(addSpy).not.toHaveBeenCalled();
+
+    const drives = findByTestID(rawTree, 'desktop-add-project-drives')!;
+    (drives.props.onPress as () => void)();
+    expect(pressKey('mod+enter')).toBe(true);
+    expect(addSpy).not.toHaveBeenCalled();
+    expect(pressKey('down')).toBe(true);
+    expect(pressKey('enter')).toBe(true);
+    expect(navigateSpy).toHaveBeenLastCalledWith('F:/');
+    const home = findByTestID(rawTree, 'desktop-add-project-home')!;
+    (home.props.onPress as () => void)();
+    expect(navigateSpy).toHaveBeenLastCalledWith('/Users/alice');
+
     // Unmatched filter falls back to `..` (index 0)
     (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/nope' });
     expect(isRowHighlighted('browse:up')).toBe(true);
@@ -850,9 +867,22 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     // Auxiliary input focus keeps mod+enter/escape while yielding up/down/enter
     rt.disposeAll();
     bindings.length = 0;
+    await new Promise(resolve => setTimeout(resolve, 0));
     workspaceSig.set(true);
     addProjectDialogOpen.set(true);
     const wsTree = evalNode(Dialog());
+    const pickWorkspace = findByTestID(wsTree, 'desktop-add-project-open-finder')!.props.onPress as () => void;
+    pickWorkspace();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    pickWorkspace();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    pickDirectory.mockResolvedValueOnce({ path: 'F:/' });
+    pickWorkspace();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(navigateSpy).toHaveBeenLastCalledWith('F:/');
+    expect(workspacePathsSig()).toEqual(['F:/picked']);
+    expect(controller.toggleWorkspacePath).toHaveBeenCalledTimes(1);
+    expect(addSpy).toHaveBeenCalledTimes(1);
     const wsNameInput = findByTestID(wsTree, 'desktop-add-project-workspace-name')!;
     expect(wsNameInput).toBeDefined();
     (wsNameInput.props.onFocus as () => void)();
@@ -872,6 +902,9 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     );
     expect(mod.mapAddProjectError('directoryExplorerDialog.toast.cloneUrlRequired', 'clone')).toBe(
       'directoryExplorerDialog.toast.cloneUrlRequired',
+    );
+    expect(mod.mapAddProjectError('directoryExplorerDialog.toast.accessDenied', 'browse')).toBe(
+      'directoryExplorerDialog.toast.accessDenied',
     );
     expect(mod.mapAddProjectError('Error: EACCES permission denied /root', 'browse')).toBe(
       'directoryExplorerDialog.toast.unableToAccessDirectory',

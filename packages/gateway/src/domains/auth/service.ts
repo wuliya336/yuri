@@ -249,6 +249,8 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
     method,
     clientId: client.id,
     usesRelay: client.usesRelay,
+    projectPickerOwner: client.clientKind === 'desktop-local'
+      || (client.clientKind === 'desktop' && client.authMethod === 'password'),
     sessionToken: `client:${client.id}`,
   });
 

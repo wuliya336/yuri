@@ -19,9 +19,16 @@ let handle: (path: string, method?: string, body?: unknown) => unknown;
 let request: ReturnType<typeof vi.fn>;
 let remoteRequest: ReturnType<typeof vi.fn>;
 let app: { projects: ReturnType<typeof signal<model.Project[]>>; runtimeScope: () => { hostID: string; lease: string } | null };
+function registration(body: unknown, others: { id: string; path: string }[] = []) {
+  const { path, label } = body as { path: string; label: string };
+  const existing = others.find(p => p.path === path && !workspacePaths.isWorkspaceId(p.id));
+  const project = existing ?? { id: createProjectIdFromPath(path), path, label };
+  return { project, created: !existing, settings: { projects: existing ? others : [project, ...others], activeProjectId: project.id } };
+}
+const listing = (route: string) => ({ path: decodeURIComponent(route.split('?path=')[1]), entries: [] });
 beforeEach(() => {
   generation = 1; app = { projects: signal([]), runtimeScope: () => null } as typeof app;
-  handle = (path, method, body) => path === '/api/fs/home' ? { home: '/workspace' } : path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [] };
+  handle = path => path === '/api/projects/roots' ? { home: '/workspace', roots: ['/'] } : listing(path);
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   remoteRequest = vi.fn(async (_host: string, ...args: [string, string?, unknown?]) => handle(...args));
   const exports = {}, storeExports = {};
@@ -96,8 +103,8 @@ it('only submits a named remote workspace with paths staged on the current machi
   handle = (route, method, body) => {
     if (route === '/api/hosts') return { supported: true, hubId: 'hub', hosts, projects: [] };
     if (route.endsWith('/connect')) return { host: hosts.find(host => route === `/api/hosts/${host.id}/connect`) };
-    if (route === '/api/fs/home') return { home: '/workspace' };
-    if (route.startsWith('/api/fs/list')) return { entries: [] };
+    if (route === '/api/projects/roots') return { home: '/workspace', roots: ['/'] };
+    if (route.startsWith('/api/projects/directories')) return { ...listing(route), entries: [] };
     if (route === '/projects' && method === 'POST') {
       const { paths, label, workspaceRequestId } = body as { paths: string[]; label: string; workspaceRequestId: string };
       return { project: { id: 'hub-ref', path: paths[0], paths, label, hostId: 'b', remoteProjectId: `ws_${workspaceRequestId}`, remoteState: 'ok' } };
@@ -115,9 +122,14 @@ it('only submits a named remote workspace with paths staged on the current machi
   expect(await controller.addRemoteProject('')).toBeUndefined();
   expect(controller.error()).toBe('workspace.create.nameRequired');
   controller.workspaceName.set('Host A');
+  const lateRoots = deferred();
+  remoteRequest.mockImplementationOnce(() => lateRoots.promise);
+  const refresh = controller.initialize();
   controller.openMachinePicker();
   expect(await controller.addRemoteProject('')).toBeUndefined();
   controller.chooseMachine('b'); await controller.enterMachine();
+  lateRoots.resolve({ home: 'F:/stale', roots: ['F:/'] }); await refresh;
+  expect(controller.home()).toBe('/workspace'); expect(controller.roots()).toEqual(['/']);
   expect(controller.workspace()).toBe(false);
   expect(controller.workspaceName()).toBe('');
   expect(controller.workspacePaths()).toEqual([]);
@@ -144,22 +156,34 @@ describe('native project directory acquisition (no NSH engine)', () => {
   it('sends canonical clone and registry paths and reuses the checkpoint across equivalent separator spellings', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize(); controller.remote.set('https://repo.example/team/repo');
     let fail = true;
-    handle = (path, method, body) => path === '/api/fs/clone' ? { success: true, path: '/workspace//new-repo/' } : method === 'PUT' ? fail ? Promise.reject(new Error('registry unavailable')) : body : { projects: [] };
+    handle = (path, method, body) => path === '/api/projects/clone' ? { success: true, path: '/workspace//new-repo/' } : path.startsWith('/api/projects/directories') ? listing(path) : fail ? Promise.reject(new Error('registry unavailable')) : registration(body);
     await controller.add('/workspace//new-repo/', { clone: true });
     expect(controller.prepared()?.path).toBe('/workspace/new-repo');
     fail = false; const added = await controller.add('/workspace/new-repo', { clone: true });
     expect(added?.path).toBe('/workspace/new-repo'); expect(added?.id).toBe(createProjectIdFromPath('/workspace/new-repo'));
-    expect(request.mock.calls.filter(([path]) => path === '/api/fs/clone')).toEqual([['/api/fs/clone', 'POST', { remoteUrl: 'https://repo.example/team/repo', destinationPath: '/workspace/new-repo', gitIdentityId: null }]]);
+    expect(request.mock.calls.filter(([path]) => path === '/api/projects/clone')).toEqual([['/api/projects/clone', 'POST', { remoteUrl: 'https://repo.example/team/repo', destinationPath: '/workspace/new-repo', gitIdentityId: null }]]);
   });
   it('resolves Host home and filters all folders without reading the phone or re-fetching per leaf character', async () => {
     const controller = module.createProjectDirectoryController();
-    handle = path => path === '/api/fs/home' ? { home: '/workspace' } : { entries: [{ name: 'repo', path: '/workspace/repo', isDirectory: true }, { name: '.hidden', path: '/workspace/.hidden', isDirectory: true }, { name: 'file', path: '/workspace/file', isDirectory: false }] };
+    handle = path => path === '/api/projects/roots' ? { home: '/workspace', roots: ['/'] } : { ...listing(path), entries: [{ name: 'repo', path: '/workspace/repo', isDirectory: true }, { name: '.hidden', path: '/workspace/.hidden', isDirectory: true }] };
     await controller.initialize(); expect(controller.location().parent).toBe('/workspace');
     expect(controller.visibleEntries().map(row => row.name)).toEqual(['repo']);
     controller.edit('~/r'); controller.edit('~/re'); expect(request).toHaveBeenCalledTimes(2);
     controller.edit('~/.'); expect(controller.visibleEntries().map(row => row.name)).toEqual(['.hidden']);
     controller.navigate('/workspace/repo'); expect(controller.location().parent).toBe('/workspace/repo');
     controller.parent(); expect(controller.input()).toBe('/workspace/');
+    const windows = module.createProjectDirectoryController();
+    handle = path => path === '/api/projects/roots' ? { home: 'C:\\Users\\test', roots: ['C:\\', 'F:\\'] } : listing(path);
+    await windows.initialize(); expect(windows.roots()).toEqual(['C:/', 'F:/']);
+    windows.entries.set([{ name: 'Repo', path: 'C:/Users/test/Repo' }]);
+    windows.edit('~/repo'); expect(windows.createTarget()).toBe(false);
+    windows.edit('~/new'); expect(windows.createTarget()).toBe(true);
+    windows.navigate('F:\\dir'); windows.parent(); expect(windows.input()).toBe('F:/');
+    windows.parent(); expect(windows.atRoots()).toBe(true); expect(windows.location()).toEqual({ parent: '', target: '', filter: '' });
+    expect(windows.visibleEntries()).toEqual([{ name: 'C:/', path: 'C:/' }, { name: 'F:/', path: 'F:/' }]);
+    const before = request.mock.calls.length;
+    await windows.add('F:/'); expect(request.mock.calls.length).toBe(before);
+    windows.edit('F:\\dir'); expect(windows.location()).toEqual({ parent: 'F:/', target: 'F:/dir', filter: 'dir' });
   });
   it('retains the valid folder snapshot on failure and never treats a 403 as permission to mkdir', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
@@ -167,76 +191,108 @@ describe('native project directory acquisition (no NSH engine)', () => {
     handle = () => { throw Object.assign(new Error('denied'), { status: 403 }); };
     await controller.browse(true); expect(controller.entries()).toHaveLength(1); expect(controller.missingPath()).toBe('');
     expect(await controller.add('/workspace/new')).toBeUndefined();
-    expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
-    expect(controller.error()).toContain('denied');
+    expect(request.mock.calls.some(([route]) => route.endsWith('create-directory'))).toBe(false);
+    expect(controller.error()).toBe('directoryExplorerDialog.toast.accessDenied');
+    controller.edit('~/existing'); expect(controller.error()).toBe('');
+    await controller.add('/workspace/existing'); controller.navigate('/workspace'); expect(controller.error()).toBe('');
+    const denied = module.createProjectDirectoryController(); await denied.initialize(); expect(denied.home()).toBe('');
+    denied.edit('/other'); expect(denied.error()).toBe('directoryExplorerDialog.toast.accessDenied');
+    expect(request.mock.calls.some(([route]) => route === '/api/fs/home')).toBe(false);
+    for (const status of [403, 404, 405]) {
+      const limited = module.createProjectDirectoryController();
+      handle = path => {
+        if (path === '/api/projects/roots') throw Object.assign(new Error('restricted'), { status, code: status === 403 ? 'project_picker_restricted' : undefined });
+        if (path === '/api/fs/home') return { home: '/limited' };
+        if (path === '/api/fs/list?path=%2Flimited') return { entries: [] };
+        throw new Error(path);
+      };
+      await limited.initialize(); expect(limited.listedPath()).toBe('/limited'); expect(limited.roots()).toEqual([]);
+    }
   });
   it('adds only to a fresh Host registry, preserving all existing project metadata and deriving the Web ID', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
     const survivor = { id: 'survivor', path: '/other', label: 'Other', icon: 'custom', defaultModel: { id: 'model' } };
-    handle = (path, method, body) => path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [survivor], activeProjectId: 'survivor', unrelated: true };
+    handle = (_path, _method, body) => registration(body, [survivor]);
     const added = await controller.add('/workspace/repo');
     expect(added?.id).toBe(createProjectIdFromPath('/workspace/repo'));
-    expect(request).toHaveBeenLastCalledWith('/api/config/settings', 'PUT', { projects: [expect.objectContaining({ id: added!.id, path: '/workspace/repo' }), survivor], activeProjectId: added!.id });
+    expect(request).toHaveBeenLastCalledWith('/api/yuri/workspaces', 'POST', { path: '/workspace/repo', label: 'repo', activate: true, prepend: true });
     expect(app.projects().map(row => row.id)).toEqual([added!.id, 'survivor']);
   });
   it('creates only after a confirmed missing target and keeps a successful mkdir checkpoint when registry writing fails', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
-    let writesFail = true;
+    controller.edit('F:/new/nested');
+    for (const code of ['directory_not_found', 'not_a_directory']) {
+      handle = () => { throw Object.assign(new Error(code), { status: 404, code }); };
+      await controller.browse(true); expect(controller.createTarget()).toBe(code === 'directory_not_found');
+    }
+    controller.edit('~/new'); expect(controller.createTarget()).toBe(true);
+    let writesFail = true, created = false;
     handle = (path, method, body) => {
-      if (path.startsWith('/api/fs/list')) throw Object.assign(new Error('missing'), { status: 404 });
-      if (path === '/api/fs/mkdir') return { success: true, path: '/workspace/new' };
-      if (method === 'PUT') { if (writesFail) throw new Error('registry unavailable'); return body; }
-      return { projects: [] };
+      if (path.startsWith('/api/projects/directories')) return listing(path);
+      if (path === '/api/projects/create-directory') { created = true; return { success: true, path: '/workspace/new' }; }
+      if (!created) throw Object.assign(new Error('missing'), { status: 404, code: 'directory_not_found' });
+      if (writesFail) throw new Error('registry unavailable');
+      return registration(body);
     };
     expect(await controller.add('/workspace/new')).toBeUndefined(); expect(controller.prepared()?.path).toBe('/workspace/new');
     expect(controller.pending()).toBe(false); expect(app.projects()).toEqual([]);
     writesFail = false; expect((await controller.add('/workspace/new'))?.path).toBe('/workspace/new');
-    expect(request.mock.calls.filter(([path]) => path === '/api/fs/mkdir')).toHaveLength(1);
+    expect(request.mock.calls.filter(([path]) => path === '/api/projects/create-directory')).toHaveLength(1);
   });
   it('never clones twice after a confirmed clone and a failed settings write; retry uses the exact identity and target', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize(); controller.remote.set('ssh://git@repo.example/team/repo'); controller.identity.set('profile');
     let fail = true;
-    handle = (path, method, body) => path === '/api/fs/clone' ? { success: true, path: '/workspace/repo' } : method === 'PUT' ? fail ? Promise.reject(new Error('write failed')) : body : { projects: [] };
+    handle = (path, method, body) => path === '/api/projects/clone' ? { success: true, path: '/workspace/repo' } : path.startsWith('/api/projects/directories') ? listing(path) : fail ? Promise.reject(new Error('write failed')) : registration(body);
     await controller.add('/workspace/repo', { clone: true }); expect(controller.error()).toContain('write failed');
     fail = false; expect((await controller.add('/workspace/repo', { clone: true }))?.path).toBe('/workspace/repo');
-    expect(request.mock.calls.filter(([path]) => path === '/api/fs/clone')).toEqual([['/api/fs/clone', 'POST', { remoteUrl: 'ssh://git@repo.example/team/repo', destinationPath: '/workspace/repo', gitIdentityId: 'profile' }]]);
+    expect(request.mock.calls.filter(([path]) => path === '/api/projects/clone')).toEqual([['/api/projects/clone', 'POST', { remoteUrl: 'ssh://git@repo.example/team/repo', destinationPath: '/workspace/repo', gitIdentityId: 'profile' }]]);
   });
   it('deduplicates existing paths and never makes quick add create a vanished folder', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
     const existing = { id: 'legacy', path: '/workspace/repo', label: 'Custom', color: 'info' };
-    handle = (path, method, body) => path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [existing] };
-    expect((await controller.add('/workspace/repo'))?.id).toBe('legacy'); expect(app.projects()).toHaveLength(1);
+    handle = () => ({ requestedPath: '/alias/repo', project: existing, created: false, settings: { projects: [{ id: 'incomplete' }, existing], activeProjectId: existing.id } });
+    expect(await controller.add('/alias/repo')).toMatchObject({ id: 'legacy', path: existing.path }); expect(app.projects()).toHaveLength(1);
     handle = () => { throw Object.assign(new Error('missing'), { status: 404 }); };
     const before = request.mock.calls.length; await controller.add('/workspace/vanished', { quick: true });
-    expect(request.mock.calls.slice(before).some(([, method]) => method === 'POST')).toBe(false);
+    expect(request.mock.calls.slice(before).map(([route]) => route)).toEqual(['/api/yuri/workspaces']);
   });
   it('registers a standalone project even when an explicit workspace has the same primary path', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
     const workspace = { id: 'ws_existing', path: '/workspace/repo', paths: ['/workspace/repo'], label: 'Workspace' };
-    handle = (path, method, body) => path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [workspace] };
+    handle = (_path, _method, body) => registration(body, [workspace]);
     expect((await controller.add('/workspace/repo'))?.id).toBe(createProjectIdFromPath('/workspace/repo'));
     expect(app.projects().map(row => row.id)).toEqual([createProjectIdFromPath('/workspace/repo'), workspace.id]);
   });
   it('rejects malformed confirmation without publishing a fictional project', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();
-    handle = (path, method) => path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? { projects: [] } : { projects: [] };
-    expect(await controller.add('/workspace/repo')).toBeUndefined(); expect(app.projects()).toEqual([]); expect(controller.prepared()).not.toBeNull();
-    expect(controller.error()).toContain('not confirmed');
+    const project = { id: 'confirmed', path: '/workspace/repo' }, settings = { projects: [project], activeProjectId: project.id };
+    for (const result of [
+      { project, settings, requestedPath: '/wrong' },
+      { project, settings: { ...settings, activeProjectId: 'wrong' } },
+      { project, settings: { ...settings, projects: [project, project] } },
+      { project, settings: { ...settings, projects: [{ ...project, path: '/wrong' }] } },
+    ]) {
+      handle = () => result;
+      expect(await controller.add(project.path)).toBeUndefined(); expect(app.projects()).toEqual([]);
+    }
+    handle = () => ({ projects: [] });
+    expect(await controller.add('/workspace/repo')).toBeUndefined(); expect(app.projects()).toEqual([]); expect(controller.prepared()).toBeNull();
+    expect(controller.error()).toContain('directoryExplorerDialog.toast.failedToAddProject');
   });
   it('fences old Host clone completion and gives the new Host a fresh page-owned controller', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize(); controller.remote.set('https://repo.example/repo');
     const late = deferred(); handle = () => late.promise; const work = controller.add('/workspace/repo', { clone: true });
     generation++; late.resolve({ success: true, path: '/workspace/repo' }); await work;
-    expect(request.mock.calls.filter(([path]) => path === '/api/config/settings')).toEqual([]); expect(app.projects()).toEqual([]);
+    expect(request.mock.calls.filter(([path]) => path === '/api/yuri/workspaces')).toEqual([]); expect(app.projects()).toEqual([]);
     const reads = request.mock.calls.length;
-    handle = path => path === '/api/fs/home' ? { home: '/new-home' } : { entries: [] }; await controller.initialize();
+    handle = path => path === '/api/projects/roots' ? { home: '/new-home', roots: ['/'] } : listing(path); await controller.initialize();
     expect(request.mock.calls.length).toBe(reads); expect(controller.current()).toBe(false);
     const replacement = module.createProjectDirectoryController(); await replacement.initialize();
     expect(replacement.home()).toBe('/new-home'); expect(replacement.prepared()).toBeNull(); expect(replacement.remote()).toBe('');
   });
   it('ignores stale browse completion and every write after disposal', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize(); const late = deferred();
-    handle = path => path.includes('first') ? late.promise : { entries: [{ name: 'new', path: '/second/new', isDirectory: true }] };
+    handle = path => path.includes('first') ? late.promise : { ...listing(path), entries: [{ name: 'new', path: '/second/new', isDirectory: true }] };
     controller.input.set('/first/'); const first = controller.browse(); controller.input.set('/second/'); await controller.browse();
     late.resolve({ entries: [{ name: 'old', path: '/first/old', isDirectory: true }] }); await first;
     expect(controller.entries()[0]?.name).toBe('new'); controller.dispose(); const before = request.mock.calls.length;
@@ -317,8 +373,8 @@ describe('ProjectDirectoryPage iPad wide vs phone presentation', () => {
     const remote = { id: 'mc1', name: 'YYEEWANG-MC1', instanceId: 'inst-1', scopeGeneration: 'gen-1', source: 'relay', state: 'connected' };
     handle = route => {
       if (route === '/api/hosts') return { supported: true, hubId: 'hub', hosts: [remote], projects: [] };
-      if (route === '/api/fs/home') return { home: '/workspace' };
-      if (route.startsWith('/api/fs/list')) return { entries: [{ name: 'yuri', path: '/workspace/yuri', isDirectory: true }] };
+      if (route === '/api/projects/roots') return { home: '/workspace', roots: ['/'] };
+      if (route.startsWith('/api/projects/directories')) return { ...listing(route), entries: [{ name: 'yuri', path: '/workspace/yuri', isDirectory: true }] };
       if (route === '/api/fs/recent-repositories') return { repositories: [{ path: '/workspace/recent-app', branch: 'main' }] };
       return { projects: [] };
     };

@@ -26,13 +26,13 @@ describe('Projects native fixture bundle and authority (no NSH engine)', () => {
       expect(config.capabilities.host).toEqual(['connection.list', 'runtime.request', 'runtime.stream', 'runtime.stop', 'resources.read', 'resources.cancel']);
       const host = standalone(fixture.host), snapshot = host.call('connection.list', {});
       const scope = createProjectsScopeVM((name, input) => host.call(name, input), 'fixture', snapshot);
-      const resource = kind === 'home' ? '/api/yuri/session-index' : '/api/fs/home';
+      const resource = kind === 'home' ? '/api/yuri/session-index' : '/api/projects/roots';
       return { scope, host, resource };
     });
     const lane = scope.operations.createPageOperations().capture();
     expect(lane.current()).toBe(true);
     const response = await lane.request(resource);
-    expect(response).toMatchObject(kind === 'home' ? { available: true } : { home: '/workspace' });
+    expect(response).toMatchObject(kind === 'home' ? { available: true } : { home: '/workspace', roots: ['/'] });
     for (const expectedHost of [undefined, { hostID: 'old-host', lease: 'projects-fixture-lease' }, { hostID: 'fixture', lease: 'old-lease' }]) expect(() => host.call('runtime.request', { path: resource, method: 'GET', expectedHost })).toThrow('Missing exact Projects fixture lease');
     scope.advanceGeneration();
     await expect(lane.request(resource)).rejects.toThrow('page_operation_stale');

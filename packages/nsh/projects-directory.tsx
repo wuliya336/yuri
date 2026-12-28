@@ -5,13 +5,12 @@ import { colorScheme, token } from './appearance-colors';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSelect as Select } from './native-select';
-import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { getWorkspacePaths, isWorkspaceId, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
 import { parseHostCatalog, parseRemoteHost, parseRemoteProject, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { errMsg, list, nameOf, projectsFrom, record, text, unwrap, type Project } from './model';
+import { errMsg, list, nameOf, projectsFrom, record, text, type Project } from './model';
 import { app, captureHostRequest, epoch } from './state';
 import { bindRemoteRequest, type RemoteRuntimeTarget } from './runtime';
 import { remoteProjectDraft, type RemoteProjectDraftTarget } from './projects-remote-catalog';
@@ -21,7 +20,13 @@ import { paneSize, wideLayout } from './wide-layout';
 type Entry = { name: string; path: string };
 type Identity = { id: string; name: string };
 type RecentRepo = { path: string; branch?: string };
-const normalize = (p: string) => normalizePath(p) ?? '';
+const isDrive = (p: string) => /^[A-Z]:\/$/.test(p);
+const normalize = (p: string) => {
+  const path = normalizePath(p) ?? '';
+  return /^[A-Za-z]:$/.test(path) && /^[A-Za-z]:[\\/]/.test(p.trim()) ? path.toUpperCase() + '/' : path;
+};
+export { normalize as normalizeProjectPath };
+const isSelectable = (p: string) => isAbsoluteDir(p) && p !== '/' && !isDrive(p);
 const isSingleProject = (p: { id: string; paths?: unknown }) => !isWorkspaceId(p.id) && (!Array.isArray(p.paths) || p.paths.length === 1);
 const isAbsoluteDir = (p: string) => /^(\/|[A-Za-z]:\/)/.test(p), canSelectMachine = (h: RemoteHost) => h.available !== false && h.state !== 'unauthorized' && h.state !== 'incompatible' && h.capabilities?.remoteProjects !== false;
 const isDefaultPathQuery = (value: string) => { const trimmed = value.trim(); return trimmed === '' || trimmed === '~' || trimmed === '~/'; };
@@ -46,14 +51,14 @@ function parseRecentRepositories(raw: unknown): RecentRepo[] {
 }
 function formatRecentRepoParent(repoPath: string, home: string): string {
   const normalized = normalize(repoPath), sep = normalized.lastIndexOf('/');
-  const parent = sep > 0 ? normalized.slice(0, sep) : '/';
+  const parent = sep > 0 ? normalized.slice(0, sep + 1) : '/';
   const display = formatDirectoryDisplay(parent, home);
   return display === '~/' ? '~' : display;
 }
 
 export function projectDirectoryLocation(input: string, home: string) {
-  const v = input.trim().replace(/\\/g, '/'), abs = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v, sep = abs.lastIndexOf('/');
-  return { target: abs ? normalize(abs) : '', parent: abs.endsWith('/') ? normalize(abs) : sep === 0 ? '/' : sep > 0 ? normalize(abs.slice(0, sep)) : '', filter: abs.endsWith('/') ? '' : abs.slice(sep + 1) };
+  const v = input.trim().replace(/\\/g, '/'), abs = v === '~' || v.startsWith('~/') ? (home ? normalize(home).replace(/\/$/, '') + '/' + v.slice(2) : '') : v, sep = abs.lastIndexOf('/');
+  return { target: abs ? normalize(abs) : '', parent: abs.endsWith('/') ? normalize(abs) : sep === 0 ? '/' : sep > 0 ? normalize(abs.slice(0, sep + 1)) : '', filter: abs.endsWith('/') ? '' : abs.slice(sep + 1) };
 }
 
 /** Host filesystem, not the phone's filesystem. A failed read never authorizes mkdir. */
@@ -61,51 +66,94 @@ export function createProjectDirectoryController() {
   const request = captureHostRequest(), hubScope = app.runtimeScope(), gen = epoch();
   const input = signal('~/'), entries = signal<Entry[]>([]), error = signal(''), clone = signal(false), remote = signal(''), identity = signal<string | null>(null), workspaceName = signal(''), showHidden = signal(false);
   const [st, setSt] = createStore({
-    home: '', listedPath: '', loading: false, pending: false, browseError: '', missingPath: '', identities: [] as Identity[],
+    roots: [] as string[], atRoots: false, legacy: false, home: '', listedPath: '', loading: false, pending: false, browseError: '', missingPath: '', identities: [] as Identity[],
     workspace: false, workspacePaths: [] as string[], catalog: null as HostCatalog | null, findingMachines: false,
     machineStep: false, selectedMachine: '', remoteTarget: null as RemoteRuntimeTarget | null, prepared: null as { key: string; path: string } | null,
   });
-  let alive = true, browseRev = 0, requestedPath = '', workspaceReq: { payload: string; id: string } | undefined;
+  const navigated = signal('');
+  let machineRev = 0, alive = true, browseRev = 0, requestedPath = '', workspaceReq: { payload: string; id: string } | undefined;
   const current = () => alive && gen === epoch(), scope = () => { const s = epoch(); return () => current() && s === epoch(); };
   const location = computed(() => projectDirectoryLocation(input(), st.home())), dirReq = () => st.remoteTarget() ? bindRemoteRequest(hubScope, st.remoteTarget()!) : request;
   const machines = computed(() => hubScope && st.catalog()?.supported ? st.catalog()!.hosts.filter(h => h.available !== false) : []);
-  const visibleEntries = computed(() => st.listedPath() === location().parent ? entries().filter(e => e.name.toLowerCase().startsWith(location().filter.toLowerCase()) && (showHidden() || location().filter.startsWith('.') || !e.name.startsWith('.'))) : []);
+  const visibleEntries = computed(() => st.atRoots() ? st.roots().map(path => ({ name: path, path })) : st.listedPath() === location().parent ? entries().filter(e => e.name.toLowerCase().startsWith(location().filter.toLowerCase()) && (showHidden() || location().filter.startsWith('.') || !e.name.startsWith('.'))) : []);
 
-  async function runPending<T>(work: (valid: () => boolean) => Promise<T>, fmt: (f: unknown) => string = errMsg): Promise<T | undefined> {
+  async function runPending<T>(work: (valid: () => boolean) => Promise<T>, fmt: (f: unknown) => string = failure): Promise<T | undefined> {
     const valid = scope(); setSt('pending', true); error.set('');
     try { return await work(valid); } catch (f) { if (valid()) error.set(fmt(f)); } finally { if (valid()) setSt('pending', false); }
   }
-  async function ensureDirectory(send: typeof request, target: string, valid: () => boolean, quick: boolean, listErr: string, mkdirErr: string) {
-    try { if (!Array.isArray(record(await send(`/api/fs/list?path=${encodeURIComponent(target)}`)).entries)) throw new Error(listErr); }
+  const failure = (f: unknown) => record(f).status === 403 ? t('directoryExplorerDialog.toast.accessDenied') : errMsg(f);
+  const createTarget = computed(() => {
+    const { parent, target, filter } = location();
+    if (!isSelectable(target) || st.loading() || st.prepared()?.path === target || navigated() === target) return false;
+    if (st.missingPath() === target || (isSelectable(parent) && st.missingPath() === parent && !!filter && filter !== '.' && filter !== '..')) return true;
+    if (st.browseError() || !filter || !parent || parent !== st.listedPath()) return false;
+    const windows = /^[A-Z]:\//.test(target) || target.startsWith('//');
+    const leaf = windows ? filter.toLowerCase() : filter;
+    return !entries().some(e => e.path === target || (windows ? e.name.toLowerCase() : e.name) === leaf);
+  });
+  function missing(f: unknown) {
+    const { status, code } = record(f);
+    return status === 404 && (code === 'directory_not_found' || (st.legacy() && (code === undefined || code === 'not_found' || code === 'ENOENT')));
+  }
+  async function readDirectory(send: typeof request, path: string) {
+    const legacy = st.legacy();
+    const value = record(await send(`${legacy ? '/api/fs/list' : '/api/projects/directories'}?path=${encodeURIComponent(path)}`));
+    if (!Array.isArray(value.entries) || (!legacy && normalize(text(value.path)) !== path)) throw new Error(t('directoryExplorerDialog.toast.unableToAccessDirectory'));
+    const rows = list(value.entries).filter(r => r.isDirectory === true).map(r => ({ name: text(r.name), path: normalize(text(r.path)) }));
+    if ((!legacy && rows.length !== value.entries.length) || rows.some(r => !r.name || !isAbsoluteDir(r.path))) throw new Error(t('directoryExplorerDialog.toast.unableToAccessDirectory'));
+    return rows;
+  }
+  async function createDirectory(send: typeof request, target: string, key: string, valid: () => boolean) {
+    const res = record(await send(st.legacy() ? '/api/fs/mkdir' : '/api/projects/create-directory', 'POST', { path: target }));
+    if (!valid()) return;
+    if (res.success !== true || normalize(text(res.path)) !== target) throw new Error(t('directoryExplorerDialog.toast.failedToAddProject'));
+    setSt('prepared', { key, path: target });
+  }
+  async function validateDirectory(send: typeof request, target: string, key: string, create: boolean, valid: () => boolean) {
+    try { await readDirectory(send, target); }
     catch (f) {
-      if (!valid()) return false;
-      if (record(f).status !== 404 || quick) throw f;
-      const res = record(await send('/api/fs/mkdir', 'POST', { path: target }));
-      if (!valid()) return false;
-      if (res.success !== true || normalize(text(res.path)) !== target) throw new Error(mkdirErr);
+      if (!valid() || !create || !missing(f)) throw f;
+      await createDirectory(send, target, key, valid);
     }
-    return valid();
+  }
+  function openRoots() {
+    if (!current() || st.pending() || st.machineStep() || !st.roots().some(isDrive)) return;
+    browseRev++; requestedPath = ''; navigated.set(''); error.set('');
+    batch(() => { input.set(''); entries.set([]); setSt({ atRoots: true, listedPath: '', loading: false, browseError: '', missingPath: '' }); });
   }
   async function browse(force = false) {
-    if (!current() || st.machineStep() || !st.home() || !location().parent) return;
-    const path = location().parent; if (!force && st.loading() && path === requestedPath) return;
+    if (!current() || st.machineStep() || !st.home() || st.atRoots()) return;
+    const path = location().parent;
+    if (!force && st.loading() && path === requestedPath) return;
     const rev = ++browseRev;
-    if (!force && path === st.listedPath()) { requestedPath = ''; setSt({ loading: false, browseError: '', missingPath: '' }); return; }
+    if (!path || (!force && path === st.listedPath())) { requestedPath = ''; setSt({ loading: false, browseError: '', missingPath: '' }); return; }
     const valid = scope(); requestedPath = path; setSt({ loading: true, browseError: '', missingPath: '' });
     try {
-      const value = record(await dirReq()(`/api/fs/list?path=${encodeURIComponent(path)}`));
-      if (!Array.isArray(value.entries)) throw new Error('Invalid directory listing');
-      const rows = list(value.entries).filter(r => r.isDirectory === true).map(r => ({ name: text(r.name), path: text(r.path) }));
-      if (rows.some(r => !r.name || !r.path)) throw new Error('Invalid directory entry');
+      const rows = await readDirectory(dirReq(), path);
       if (valid() && rev === browseRev) { entries.set(rows.sort((a, b) => a.name.localeCompare(b.name))); setSt('listedPath', path); }
-    } catch (f) { if (valid() && rev === browseRev) setSt({ browseError: String(f), ...(record(f).status === 404 ? { missingPath: path } : {}) }); }
-    finally { if (valid() && rev === browseRev) { requestedPath = ''; setSt('loading', false); } }
+    } catch (f) {
+      if (valid() && rev === browseRev) setSt({ browseError: failure(f), missingPath: missing(f) ? path : '' });
+    } finally { if (valid() && rev === browseRev) { requestedPath = ''; setSt('loading', false); } }
   }
   async function initialize() {
-    if (!current()) return;
-    const valid = scope(); setSt('loading', true); error.set('');
-    try { const p = normalize(text(record(await dirReq()('/api/fs/home')).home)); if (!p) throw new Error('Invalid filesystem home'); if (valid()) { setSt('home', p); await browse(true); } }
-    catch (f) { if (valid()) error.set(String(f)); } finally { if (valid()) setSt('loading', false); }
+    if (!current() || st.machineStep()) return;
+    const rev = ++browseRev, send = dirReq(), valid = () => current() && rev === browseRev;
+    requestedPath = ''; setSt('loading', true); error.set('');
+    try {
+      let value, legacy = false;
+      try { value = record(await send('/api/projects/roots')); }
+      catch (f) {
+        const { status, code } = record(f);
+        if (!valid() || !((status === 404 && code !== 'directory_not_found') || status === 405 || (status === 403 && code === 'project_picker_restricted'))) throw f;
+        legacy = true; value = record(await send('/api/fs/home'));
+      }
+      if (!valid()) return;
+      const home = normalize(text(value.home)), roots = !legacy && Array.isArray(value.roots) ? value.roots.map(r => normalize(text(r))) : [];
+      if (!isAbsoluteDir(home) || (!legacy && (!roots.length || !roots.every(r => isDrive(r) || r === '/')))) throw new Error(t('directoryExplorerDialog.toast.unableToAccessDirectory'));
+      setSt({ home, roots, legacy });
+      if (st.atRoots() && !roots.some(isDrive)) { setSt('atRoots', false); input.set('~/'); }
+      await browse(true);
+    } catch (f) { if (valid()) error.set(failure(f)); } finally { if (valid()) setSt('loading', false); }
   }
   async function discoverMachines() {
     if (!current()) return;
@@ -117,8 +165,8 @@ export function createProjectDirectoryController() {
   function enterDirectory(target: RemoteRuntimeTarget | null) {
     const p = st.remoteTarget();
     if (p?.hubId !== target?.hubId || p?.hostId !== target?.hostId || p?.instanceId !== target?.instanceId || p?.scopeGeneration !== target?.scopeGeneration) {
-      batch(() => { input.set('~/'); entries.set([]); clone.set(false); remote.set(''); identity.set(null); workspaceName.set(''); setSt({ home: '', listedPath: '', browseError: '', missingPath: '', workspace: false, workspacePaths: [], identities: [], prepared: null }); });
-      workspaceReq = undefined;
+      batch(() => { input.set('~/'); entries.set([]); clone.set(false); remote.set(''); identity.set(null); workspaceName.set(''); setSt({ roots: [], atRoots: false, legacy: false, home: '', listedPath: '', browseError: '', missingPath: '', workspace: false, workspacePaths: [], identities: [], prepared: null }); });
+      workspaceReq = undefined; navigated.set(''); showHidden.set(false);
     }
     setSt({ remoteTarget: target, machineStep: false });
   }
@@ -127,17 +175,25 @@ export function createProjectDirectoryController() {
     const machineID = st.selectedMachine(), snap = st.catalog();
     if (!machineID) { enterDirectory(null); await initialize(); return; }
     const selected = machines().find(h => h.id === machineID); if (!selected || !canSelectMachine(selected) || !snap || !hubScope) return;
-    await runPending(async valid => {
+    const entered = await runPending(async valid => {
       const connected = parseRemoteHost(record(await request(`/api/hosts/${encodeURIComponent(machineID)}/connect`, 'POST')).host); if (!valid()) return;
       const confirmed = parseHostCatalog(await request('/api/hosts')); if (!valid()) return;
       const host = confirmed.hosts.find(h => h.id === machineID);
       if (!confirmed.supported || confirmed.hubId !== snap.hubId || connected.id !== machineID || !connected.instanceId || (selected.instanceId && selected.instanceId !== connected.instanceId) || !host || !canSelectMachine(host) || host.instanceId !== connected.instanceId || (connected.scopeGeneration && host.scopeGeneration !== connected.scopeGeneration)) throw new Error(t('remoteProjects.host-unavailable'));
       setSt('catalog', confirmed); enterDirectory({ hubId: confirmed.hubId, hostId: machineID, instanceId: host.instanceId, ...(host.scopeGeneration ? { scopeGeneration: host.scopeGeneration } : {}) });
-      await initialize();
+      return true;
     });
+    if (entered) await initialize();
   }
-  const edit = (v: string) => { input.set(v); void browse(); }, navigate = (p: string) => edit(normalize(p) + (normalize(p) === '/' ? '' : '/'));
-  const canAddWorkspace = () => current() && !st.pending() && st.workspace() && !st.machineStep() && (!st.remoteTarget() || (!!st.home() && st.workspacePaths().length > 0));
+  function changePath(value: string, selected: string) {
+    if (st.home()) error.set('');
+    navigated.set(selected); setSt('atRoots', false); input.set(value); void browse();
+  }
+  function edit(v: string) { changePath(v, ''); }
+  function navigate(p: string) {
+    const path = normalize(p); changePath(path.endsWith('/') ? path : path + '/', path);
+  }
+  const canAddWorkspace = () => current() && !st.pending() && st.workspace() && !st.atRoots() && !st.machineStep() && (!st.remoteTarget() || (!!st.home() && st.workspacePaths().length > 0));
   async function addWorkspace() {
     if (st.remoteTarget() || !canAddWorkspace()) return;
     const label = workspaceName().trim(); if (!label) { error.set(t('workspace.create.nameRequired')); return; }
@@ -151,15 +207,15 @@ export function createProjectDirectoryController() {
       app.projects.set(confirmed); workspaceName.set(''); setSt('workspacePaths', []); return added;
     });
   }
-  async function addRemoteProject(path: string): Promise<RemoteProject | undefined> {
+  async function addRemoteProject(path: string, quick = false): Promise<RemoteProject | undefined> {
     const target = st.remoteTarget(); if (!current() || st.pending() || !target || st.machineStep() || !st.home()) return;
     const send = bindRemoteRequest(hubScope, target), paths = st.workspacePaths(), label = workspaceName().trim(), ws = st.workspace(), sel = normalizeWorkspacePath(path);
-    if (ws ? !canAddWorkspace() : !isAbsoluteDir(sel)) return;
+    if (ws ? !canAddWorkspace() : !isSelectable(sel) || st.atRoots()) return;
     if (ws && !label) { error.set(t('workspace.create.nameRequired')); return; }
     return runPending(async valid => {
       let body: { path: string } | { paths: string[]; label: string; workspaceRequestId: string } = { path: sel };
       if (ws) { const payload = JSON.stringify([target.hubId, target.hostId, target.instanceId, target.scopeGeneration, paths, label]); if (workspaceReq?.payload !== payload) workspaceReq = { payload, id: crypto.randomUUID().replace(/-/g, '') }; body = { paths, label, workspaceRequestId: workspaceReq.id }; }
-      else if (st.prepared()?.path !== sel) { if (!await ensureDirectory(send, sel, valid, false, t('directoryExplorerDialog.toast.unableToAccessDirectory'), t('directoryExplorerDialog.toast.failedToAddProject'))) return; setSt('prepared', { key: sel, path: sel }); }
+      else { await validateDirectory(send, sel, sel, !quick && sel === location().target && createTarget(), valid); if (!valid()) return; }
       const res = record(await send('/projects', 'POST', body)); if (!valid()) return;
       const project = parseRemoteProject(res.project);
       if (project.hostId !== target.hostId || project.remoteState !== 'ok' || (project.instanceId && project.instanceId !== target.instanceId) || ('paths' in body && (project.remoteProjectId !== `ws_${body.workspaceRequestId}` || !project.paths?.length || project.paths[0] !== project.path))) throw new Error(t('directoryExplorerDialog.toast.failedToAddProject'));
@@ -168,37 +224,51 @@ export function createProjectDirectoryController() {
   }
   async function add(path: string, options: { clone?: boolean; quick?: boolean } = {}) {
     if (!current() || st.pending() || !st.home() || st.workspace() || st.remoteTarget() || st.machineStep()) return;
-    const target = normalize(path); if (!path.trim() || !isAbsoluteDir(target)) { error.set(t('directoryExplorerDialog.toast.selectValidDirectoryPath')); return; }
+    const target = normalize(path); if (!path.trim() || !isSelectable(target) || st.atRoots()) { error.set(t('directoryExplorerDialog.toast.selectValidDirectoryPath')); return; }
     if (options.clone && !remote().trim()) { error.set(t('directoryExplorerDialog.toast.cloneUrlRequired')); return; }
     const remoteUrl = remote().trim(), gitIdentityId = identity(), key = JSON.stringify([target, options.clone ? remoteUrl : null, options.clone ? gitIdentityId : null]);
+    const create = !options.quick && !options.clone && target === location().target && createTarget();
     return runPending(async valid => {
-      let selected = st.prepared()?.key === key ? st.prepared()!.path : target;
-      if (st.prepared()?.key !== key) {
-        if (options.clone) { const res = record(await request('/api/fs/clone', 'POST', { remoteUrl, destinationPath: target, gitIdentityId })); if (!valid()) return; if (res.success !== true || !text(res.path)) throw new Error('Invalid clone result'); selected = normalize(text(res.path)); }
-        else if (!await ensureDirectory(request, target, valid, !!options.quick, 'Invalid directory listing', 'Invalid mkdir result')) return;
+      const prepared = st.prepared();
+      let selected = target;
+      if (prepared?.key === key) {
+        selected = prepared.path;
+        await readDirectory(request, selected);
+      } else if (options.clone) {
+        const res = record(await request(st.legacy() ? '/api/fs/clone' : '/api/projects/clone', 'POST', { remoteUrl, destinationPath: target, gitIdentityId }));
+        if (!valid()) return;
+        selected = normalize(text(res.path));
+        if (res.success !== true || !isSelectable(selected)) throw new Error(t('directoryExplorerDialog.toast.failedToAddProject'));
         setSt('prepared', { key, path: selected });
+      } else if (st.legacy()) await validateDirectory(request, selected, key, create, valid);
+      if (!valid()) return;
+      const register = () => request('/api/yuri/workspaces', 'POST', { path: selected, label: nameOf(selected), activate: true, prepend: true });
+      let result;
+      try { result = await register(); }
+      catch (f) {
+        if (!valid() || !create || st.legacy() || !missing(f)) throw f;
+        await createDirectory(request, selected, key, valid);
+        if (!valid()) return;
+        result = await register();
       }
-      const settings = record(unwrap(await request('/api/config/settings'))); if (!valid()) return;
-      if (!Array.isArray(settings.projects)) throw new Error('Invalid project catalog');
-      const rows = list(settings.projects), existing = rows.find(r => isSingleProject({ id: text(r.id), paths: r.paths }) && normalize(text(r.path)) === selected);
-      const projectID = existing ? text(existing.id) : createProjectIdFromPath(selected); if (!projectID) throw new Error(t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
-      const now = Date.now(), project = existing ?? { id: projectID, path: selected, label: nameOf(selected), addedAt: now, lastOpenedAt: now };
-      const res = record(unwrap(await request('/api/config/settings', 'PUT', { projects: existing ? rows : [project, ...rows], activeProjectId: projectID }))); if (!valid()) return;
-      if (!Array.isArray(res.projects)) throw new Error('Invalid saved project catalog');
-      const confirmed = projectsFrom(res), added = confirmed.find(r => r.id === projectID && normalize(r.path) === selected); if (!added) throw new Error('Project registration was not confirmed');
+      if (!valid()) return;
+      const res = record(result), receipt = record(res.project), settings = record(res.settings), id = text(receipt.id);
+      const confirmed = projectsFrom(settings), added = confirmed.find(p => p.id === id);
+      const persisted = normalize(text(receipt.path)), requested = 'requestedPath' in res ? normalize(text(res.requestedPath)) : persisted;
+      if (!added || !isSingleProject(added) || !isSelectable(persisted) || requested !== selected || normalize(added.path) !== persisted || settings.activeProjectId !== id || !Array.isArray(settings.projects) || settings.projects.filter(row => record(row).id === id).length !== 1) throw new Error(t('directoryExplorerDialog.toast.failedToAddProject'));
       app.projects.set(confirmed); setSt('prepared', null); return added;
-    }, String);
+    });
   }
   const dispose = () => { alive = false; browseRev++; }; cleanup(dispose);
   return {
-    ...st, input, entries, error, clone, remote, identity, workspaceName, showHidden, location, visibleEntries, machines, current,
+    ...st, input, entries, error, clone, remote, identity, workspaceName, showHidden, location, visibleEntries, openRoots, createTarget, machines, current,
     initialize, browse, edit, navigate, add, addWorkspace, canAddWorkspace, dispose, discoverMachines, enterMachine, addRemoteProject,
-    parent: () => { const p = location().parent; if (p && p !== '/') navigate(p.slice(0, p.lastIndexOf('/')) || '/'); },
-    openMachinePicker: () => { if (current() && !st.pending() && machines().length) { browseRev++; requestedPath = ''; setSt({ loading: false, machineStep: true }); error.set(''); } },
+    parent: () => { const p = location().parent; if (isDrive(p)) openRoots(); else if (p && p !== '/') navigate(p.slice(0, p.lastIndexOf('/') + 1)); },
+    openMachinePicker: () => { if (current() && !st.pending() && machines().length) { machineRev++; browseRev++; requestedPath = ''; setSt({ loading: false, machineStep: true }); error.set(''); } },
     chooseMachine: (id: string) => { if (current() && !st.pending() && st.machineStep() && (!id || machines().some(h => h.id === id && canSelectMachine(h)))) { setSt('selectedMachine', id); error.set(''); } },
     toggleWorkspace: () => { if (current() && !st.pending()) { const next = !st.workspace(); setSt('workspace', next); if (next) clone.set(false); error.set(''); } },
-    toggleWorkspacePath: (p: string) => { if (current() && !st.pending() && st.workspace() && !st.machineStep()) { const n = normalizeWorkspacePath(p); if (isAbsoluteDir(n)) { const ps = st.workspacePaths(); setSt('workspacePaths', ps.includes(n) ? ps.filter(x => x !== n) : [...ps, n]); error.set(''); } } },
-    loadIdentities: async () => { if (!current() || st.remoteTarget() || st.machineStep()) return; const valid = scope(); try { const v = await request('/api/git/identities'); if (!Array.isArray(v)) throw new Error('Invalid Git identities'); if (valid()) setSt('identities', list(v).map(r => ({ id: text(r.id), name: text(r.name) })).filter(r => r.id)); } catch (f) { if (valid()) error.set(String(f)); } },
+    toggleWorkspacePath: (p: string) => { if (current() && !st.pending() && st.workspace() && !st.machineStep()) { const n = normalizeWorkspacePath(p); if (isSelectable(n) && !st.atRoots()) { const ps = st.workspacePaths(); setSt('workspacePaths', ps.includes(n) ? ps.filter(x => x !== n) : [...ps, n]); error.set(''); } } },
+    loadIdentities: async () => { if (!current() || st.remoteTarget() || st.machineStep()) return; const rev = machineRev, valid = () => current() && rev === machineRev; try { const v = await request('/api/git/identities'); if (!Array.isArray(v)) throw new Error('Invalid Git identities'); if (valid()) setSt('identities', list(v).map(r => ({ id: text(r.id), name: text(r.name) })).filter(r => r.id)); } catch (f) { if (valid()) error.set(failure(f)); } },
   };
 }
 
@@ -259,9 +329,9 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
     return set;
   });
   const visibleRecentRepos = computed(() => {
-    if (!wideLayout() || c.remoteTarget() || c.workspace() || c.clone() || !isDefaultPathQuery(c.input())) return [];
+    if (!wideLayout() || c.atRoots() || c.remoteTarget() || c.workspace() || c.clone() || !isDefaultPathQuery(c.input())) return [];
     const existing = anyProjectPaths();
-    return recentRepos().filter(repo => !existing.has(repo.path)).slice(0, 5);
+    return recentRepos().filter(repo => isSelectable(repo.path) && !existing.has(repo.path)).slice(0, 5);
   });
   const machineLabel = () => c.machines().find(h => h.id === c.remoteTarget()?.hostId)?.name ?? t('remoteProjects.local');
   const staged = (p: string) => c.workspacePaths().includes(normalizeWorkspacePath(p));
@@ -287,13 +357,14 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
   }
   async function submit(path: string, quick = false) {
     const target = c.remoteTarget();
-    if (target) { const p = await c.addRemoteProject(path); if (p && c.current() && c.remoteTarget() === target) props.onRemoteAdded?.(remoteProjectDraft(p, target, machineLabel()), { openDraft: !quick }); return; }
+    if (target) { const p = await c.addRemoteProject(path, quick); if (p && c.current() && c.remoteTarget() === target) props.onRemoteAdded?.(remoteProjectDraft(p, target, machineLabel()), { openDraft: !quick }); return; }
     const p = !quick && c.workspace() ? await c.addWorkspace() : await c.add(path, { clone: !quick && c.clone(), quick });
     if (p && c.current()) props.onAdded(p, { openDraft: !quick });
   }
-  const createTarget = () => c.missingPath() === c.location().target || (c.listedPath() === c.location().parent && !!c.location().filter && !c.entries().some(e => e.name === c.location().filter));
-  const submitDisabled = () => c.workspace() ? !c.canAddWorkspace() : c.pending() || !c.home() || !c.location().target || added(c.location().target) || (c.clone() && !c.remote().trim());
-  const submitLabel = () => t(c.pending() ? (c.clone() ? 'directoryExplorerDialog.actions.cloning' : 'directoryExplorerDialog.actions.adding') : c.workspace() ? 'workspace.create.submit' : added(c.location().target) ? 'directoryExplorerDialog.actions.alreadyAdded' : c.clone() ? 'directoryExplorerDialog.actions.cloneAndAdd' : createTarget() ? 'directoryExplorerDialog.actions.createAndAdd' : 'directoryExplorerDialog.actions.addProject');
+  const submitDisabled = () => c.workspace() ? !c.canAddWorkspace() : c.pending() || !c.home() || !isSelectable(c.location().target) || added(c.location().target) || (c.clone() && !c.remote().trim());
+  const refresh = () => { void (c.home() && !c.atRoots() ? c.browse(true) : c.initialize()); };
+  const showBrowseError = () => !!c.browseError() && !(c.missingPath() && c.createTarget() && !c.workspace() && !c.clone() && !added(c.location().target));
+  const submitLabel = () => t(c.pending() ? (c.clone() ? 'directoryExplorerDialog.actions.cloning' : 'directoryExplorerDialog.actions.adding') : c.workspace() ? 'workspace.create.submit' : added(c.location().target) ? 'directoryExplorerDialog.actions.alreadyAdded' : c.clone() ? 'directoryExplorerDialog.actions.cloneAndAdd' : c.createTarget() ? 'directoryExplorerDialog.actions.createAndAdd' : 'directoryExplorerDialog.actions.addProject');
   const currentDirDisplay = () => formatDirectoryDisplay(c.location().parent || c.listedPath(), c.home());
   const targetPathDisplay = () => c.workspace()
     ? t('workspace.paths.count', { count: c.workspacePaths().length })
@@ -456,7 +527,7 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
               placeholder={t('workspace.create.namePlaceholder')}
               onChange={e => { c.workspaceName.set(e.value); c.error.set(''); }}
             />
-            <If when={!!c.listedPath() && c.listedPath() === c.location().target && !c.browseError() && !staged(c.location().target)}>
+            <If when={isSelectable(c.listedPath()) && c.listedPath() === c.location().target && !c.browseError() && !staged(c.location().target)}>
               <Button
                 testID="projects-directory-stage-current"
                 class={`self-start flex-row items-center gap-1.5 px-3 py-1.5 rounded-lg ${mobilePressClass('control')} disabled:opacity-40`}
@@ -542,6 +613,17 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
           </View>
         </If>
 
+        <If when={c.roots().some(isDrive)}>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Button testID="projects-directory-drives" class={mobilePressClass('control')} style={chipStyle(c.atRoots())} disabled={c.pending()} onPress={c.openRoots}>
+              <Text class="text-xs font-medium text-foreground">{t('directoryExplorerDialog.browse.drives')}</Text>
+            </Button>
+            <Button testID="projects-directory-home" class={mobilePressClass('control')} style={chipStyle(c.location().target === c.home())} disabled={c.pending()} onPress={() => c.edit('~/')}>
+              <Text class="text-xs font-medium text-foreground">{t('directoryExplorerDialog.browse.home')}</Text>
+            </Button>
+          </View>
+        </If>
+
         {/* Path input bar with inline refresh button */}
         <View class="flex-row items-center gap-2.5 rounded-xl bg-card pl-3 pr-1.5 min-h-11" style={{ borderWidth: 0.5, borderColor: hairline() }}>
           <Icon name="folder-add" size={16} color={mutedFg()} />
@@ -561,7 +643,7 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
             class={`size-8 rounded-lg items-center justify-center ${mobilePressClass('icon')} disabled:opacity-40`}
             accessibilityLabel={t('layout.browserProvider.retry')}
             disabled={c.pending()}
-            onPress={() => { void (c.home() ? c.browse(true) : c.initialize()); }}
+            onPress={refresh}
           >
             <View class={c.loading() && spinning() ? 'animate-spin' : undefined}>
               <Icon name="refresh" size={15} color={mutedFg()} />
@@ -570,19 +652,19 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
         </View>
 
         {/* Error banner (shown only when an error actually exists) */}
-        <If when={!!c.error() || !!c.browseError()}>
+        <If when={!!c.error() || showBrowseError()}>
           <View class="rounded-xl px-3.5 py-2.5 flex-row items-center gap-2.5" style={{ backgroundColor: dark() ? 'rgba(239, 68, 68, 0.14)' : 'rgba(220, 38, 38, 0.08)', borderWidth: 0.5, borderColor: dark() ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.20)' }}>
             <Icon name="error-warning" size={16} color={String(token('destructive'))} />
             <View class="flex-1 min-w-0 gap-0.5">
               <If when={!!c.error()}><Text class="text-xs text-destructive">{c.error()}</Text></If>
-              <If when={!!c.browseError()}><Text class="text-xs text-destructive">{c.browseError()}</Text></If>
+              <If when={showBrowseError()}><Text class="text-xs text-destructive">{c.browseError()}</Text></If>
             </View>
-            <If when={!!c.browseError()}>
+            <If when={showBrowseError()}>
               <Button
                 class={`h-7 px-2.5 rounded-lg items-center justify-center ${mobilePressClass('control')} disabled:opacity-40`}
                 style={{ backgroundColor: subtleFill() }}
                 disabled={c.pending()}
-                onPress={() => { void (c.home() ? c.browse(true) : c.initialize()); }}
+                onPress={refresh}
               >
                 <Text class="text-xs font-medium text-foreground">{t('layout.browserProvider.retry')}</Text>
               </Button>
@@ -610,7 +692,7 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
                       testID={`projects-directory-recent:${repo().path}`}
                       class={`flex-1 min-w-0 flex-row items-center gap-2.5 py-2.5 ${mobilePressClass('row')}`}
                       disabled={c.pending()}
-                      onPress={() => c.edit(repo().path)}
+                      onPress={() => c.navigate(repo().path)}
                     >
                       <Icon name="folder-6" size={16} color={selected() ? fg() : mutedFg()} />
                       <View class="flex-1 min-w-0 gap-0.5">
@@ -694,35 +776,37 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
                   <Icon name="folder-6" size={16} color={mutedFg()} />
                   <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1 }}>{e().name}</Text>
                 </Button>
-                <If when={c.workspace()} else={() => (
-                  <If when={added(e().path)} else={() => (
-                    <Button
-                      class={`ml-2 h-7 px-2.5 rounded-full flex-row items-center gap-1 ${mobilePressClass('control')} disabled:opacity-40`}
-                      style={{ backgroundColor: subtleFill() }}
-                      disabled={c.pending()}
-                      onPress={() => { void submit(e().path, true); }}
-                    >
-                      <Icon name="add" size={13} color={fg()} />
-                      <Text class="text-xs font-medium text-foreground">{t('directoryExplorerDialog.browse.quickAdd')}</Text>
-                    </Button>
+                <If when={!c.atRoots() && isSelectable(e().path)}>
+                  <If when={c.workspace()} else={() => (
+                    <If when={added(e().path)} else={() => (
+                      <Button
+                        class={`ml-2 h-7 px-2.5 rounded-full flex-row items-center gap-1 ${mobilePressClass('control')} disabled:opacity-40`}
+                        style={{ backgroundColor: subtleFill() }}
+                        disabled={c.pending()}
+                        onPress={() => { void submit(e().path, true); }}
+                      >
+                        <Icon name="add" size={13} color={fg()} />
+                        <Text class="text-xs font-medium text-foreground">{t('directoryExplorerDialog.browse.quickAdd')}</Text>
+                      </Button>
+                    )}>
+                      <View class="ml-2 px-2 py-0.5 rounded-full" style={{ backgroundColor: subtleFill() }}>
+                        <Text class="text-xs text-muted-foreground">{t('directoryExplorerDialog.browse.addedBadge')}</Text>
+                      </View>
+                    </If>
                   )}>
-                    <View class="ml-2 px-2 py-0.5 rounded-full" style={{ backgroundColor: subtleFill() }}>
-                      <Text class="text-xs text-muted-foreground">{t('directoryExplorerDialog.browse.addedBadge')}</Text>
+                    <View
+                      testID={`projects-directory-stage:${e().path}`}
+                      role="checkbox"
+                      accessible
+                      class={`ml-1 size-9 rounded-lg items-center justify-center ${mobilePressClass('control')} disabled:opacity-40`}
+                      disabled={c.pending()}
+                      accessibilityState={{ checked: staged(e().path) }}
+                      accessibilityLabel={staged(e().path) ? t('workspace.paths.removeAria', { path: e().path }) : t('workspace.create.stageDirAria', { name: e().name })}
+                      onPress={() => c.toggleWorkspacePath(e().path)}
+                    >
+                      <Icon name={staged(e().path) ? 'checkbox' : 'checkbox-blank'} size={18} color={staged(e().path) ? fg() : mutedFg()} />
                     </View>
                   </If>
-                )}>
-                  <View
-                    testID={`projects-directory-stage:${e().path}`}
-                    role="checkbox"
-                    accessible
-                    class={`ml-1 size-9 rounded-lg items-center justify-center ${mobilePressClass('control')} disabled:opacity-40`}
-                    disabled={c.pending()}
-                    accessibilityState={{ checked: staged(e().path) }}
-                    accessibilityLabel={staged(e().path) ? t('workspace.paths.removeAria', { path: e().path }) : t('workspace.create.stageDirAria', { name: e().name })}
-                    onPress={() => c.toggleWorkspacePath(e().path)}
-                  >
-                    <Icon name={staged(e().path) ? 'checkbox' : 'checkbox-blank'} size={18} color={staged(e().path) ? fg() : mutedFg()} />
-                  </View>
                 </If>
               </View>
             )}</Each>

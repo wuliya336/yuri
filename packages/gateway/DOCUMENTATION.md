@@ -44,6 +44,12 @@ Remote GUI previews pin plugin inventory, bundles, RPC and file reads to the req
 
 `/api/fs/stat` and `/api/fs/raw` allow exact-path previews of images, audio, video and PDFs outside project roots. The gateway checks the canonical target's extension after resolving symlinks and keeps Host private data protected. Raw SVG responses are sandboxed. This exception does not authorize directory traversal, search, text reads, `/api/fs/serve` sibling resources or writes.
 
+## Project directory picker
+
+The owner UI, authenticated loopback requests, and local or password-authenticated desktop clients can browse outside registered projects. Paired and Relay clients retain their existing filesystem scope. Both the Hub and target Host check picker access. `GET /api/projects/roots` and `GET /api/projects/directories` return uncached roots and immediate directories. `POST /api/projects/create-directory` and `POST /api/projects/clone` check the resolved ancestor and destination for private data and collisions before creating missing parents. A later failure can leave those parents in place.
+
+Single-path `POST /api/yuri/workspaces` requires owner access or existing filesystem read permission. It resolves links, rejects private paths and filesystem roots, and reopens the directory to verify readability before writing settings. Missing directories return `404 directory_not_found`. Listings and creation preserve the requested absolute path. Registration echoes it as `requestedPath` and stores the canonical path for new projects. The serialized writer rereads the catalog and can activate an existing project without changing its ID, order or metadata. Explicit workspaces remain separate.
+
 ## Entrypoints & Core
 
 Managed desktop callers can supply `fallbackPorts` for a loopback listener. Only bind conflicts and access denials advance to the next port. The Gateway initializes services once and publishes the bound address via `getPort()`. Other callers keep strict port binding by default.

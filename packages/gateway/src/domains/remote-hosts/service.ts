@@ -3,6 +3,7 @@ import { shake } from 'radashi';
 import type { GatewayConfigData } from '../../core/config.ts';
 import { isSessionGenerateRequest, type GatewayRouter, type GatewayWebSocket, type RouteContext } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
+import { isProjectPickerOwner } from '../auth/project-picker.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
 import {
@@ -663,8 +664,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     return response;
   };
 
-  const acquireTask = async (hostId: string, options: { instanceId?: string; signal?: AbortSignal } = {}): Promise<TaskLease> => {
+  const assertScope = (hostId: string, generation?: string) => {
+    if (generation !== undefined && connections.get(hostId)?.scopeGeneration !== generation) throw unavailable('stale_host', 409);
+  };
+
+  const acquireTask = async (hostId: string, options: { instanceId?: string; scopeGeneration?: string; signal?: AbortSignal } = {}): Promise<TaskLease> => {
     const connection = await connect(hostId, options.instanceId);
+    assertScope(hostId, options.scopeGeneration);
     let released = false;
     const request = async (requestPath: string, init: RequestInit = {}) => {
       if (released || options.signal?.aborted) throw unavailable('stale_host', 409);
@@ -950,20 +956,22 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const formatFleetContext = async (snapshot?: FleetSnapshot): Promise<string> => formatFleetContextXml(snapshot ?? (await getFleet()));
 
   const proxy = async (ctx: RouteContext): Promise<Response> => {
-    authorize(ctx);
     const hostId = ctx.params.hostId!;
     const method = ctx.request.method.toUpperCase();
     const prefix = `/api/hosts/${encodeURIComponent(hostId)}`;
     const raw = ctx.url.pathname.startsWith(`${prefix}/`) ? ctx.url.pathname.slice(prefix.length) : ctx.url.pathname.replace(/^\/api\/hosts\/[^/]+/, '');
+    const picker = /^\/api\/projects\/(roots|directories|create-directory|clone)$/.test(raw);
+    if (picker && !isProjectPickerOwner(ctx)) throw unavailable('project_picker_restricted', 403);
+    authorize(ctx);
     if (!isAllowedRemoteRoute(raw, method)) throw unavailable('validation_error', 403);
     const targetInstance = ctx.headers.get('x-yuri-target-instance') ?? undefined;
     const connection = await connect(hostId, targetInstance);
 
     const generation = ctx.headers.get('x-yuri-target-scope-generation');
-    const fenced = isSessionGenerateRequest(method, raw) || /^\/api\/fs\/(stat|raw|read|list|find)$/.test(raw) || /^\/api\/plugin(?:\/gui)?$/.test(raw) ||
+    const fenced = picker || isSessionGenerateRequest(method, raw) || /^\/api\/fs\/(stat|raw|read|list|find)$/.test(raw) || /^\/api\/plugin(?:\/gui)?$/.test(raw) ||
       /^\/api\/projects\/[^/]+\/icon(?:\/discover)?$/.test(raw) || /^\/api\/(rpc|voice|stt|tts|dictation)\//.test(raw) ||
       raw.startsWith('/api/fs/serve/') || raw.startsWith('/api/preview/proxy/');
-    if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
+    if (fenced && (picker ? generation !== null : generation) && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
 
     const headers = new Headers(ctx.headers);
     const isAttachmentUpload = method === 'PUT' && /^\/api\/fs\/prompt-attachments\/[^/]+$/.test(raw);
@@ -979,6 +987,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       : streamUpload
         ? ({ method, headers, signal: ctx.request.signal, body: ctx.request.body, duplex: 'half' } as RequestInit)
         : { method, headers, signal: ctx.request.signal, body: await ctx.request.arrayBuffer() };
+    if (picker && connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
     const upstream = await dispatch(
       hostId,
       connection,
@@ -1219,22 +1228,24 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       authorize(ctx);
       const input = await body(ctx);
       const instanceId = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      const scopeGeneration = ctx.headers.get('x-yuri-target-scope-generation') ?? undefined;
       if (input.remoteProjectId !== undefined) {
         const remoteProjectId = text(input.remoteProjectId);
         if (!remoteProjectId || input.path !== undefined || input.paths !== undefined) {
           throw unavailable('validation_error', 400);
         }
-        return json(await registerProject(ctx.params.hostId!, { remoteProjectId }, { instanceId, signal: ctx.request.signal }));
+        return json(await registerProject(ctx.params.hostId!, { remoteProjectId }, { instanceId, scopeGeneration, signal: ctx.request.signal }));
       }
       if (Array.isArray(input.paths) ? !text(input.label) || !input.paths.length || input.paths.some((entry) => !text(entry)) : !text(input.path)) {
         throw unavailable('validation_error', 400);
       }
-      const lease = await acquireTask(ctx.params.hostId!, { instanceId });
+      const lease = await acquireTask(ctx.params.hostId!, { instanceId, scopeGeneration });
       try {
         const result = await lease.json<{ project?: unknown }>('/api/projects', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
         });
         if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+        assertScope(lease.hostId, scopeGeneration);
         return json({ project: saveProject(lease.hostId, result.project) });
       } finally {
         lease.release();
@@ -1738,7 +1749,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const registerProject = async (
     hostId: string,
     input: RegisterRemoteProjectInput,
-    options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
+    options: { readonly instanceId?: string; readonly scopeGeneration?: string; readonly signal?: AbortSignal } = {},
   ) => {
     const lease = await acquireTask(hostId, options);
     try {
@@ -1746,6 +1757,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         const remoteProjectId = text(input.remoteProjectId);
         if (!remoteProjectId) throw unavailable('validation_error', 400);
         const remoteCatalog = await fetchRemoteCatalogProjects(lease, options.signal);
+        assertScope(hostId, options.scopeGeneration);
         const matched = remoteCatalog.find((entry) => text(entry.id) === remoteProjectId);
         if (!matched) throw unavailable('project_not_found', 404);
         const existing = findSavedProject(lease.hostId, matched);
@@ -1759,6 +1771,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         ...(options.signal ? { signal: options.signal } : {}),
       });
       if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+      assertScope(hostId, options.scopeGeneration);
       const existing = findSavedProject(lease.hostId, result.project);
       const saved = saveProject(lease.hostId, result.project);
       return { project: saved, created: !existing };

@@ -10,18 +10,26 @@ export function createHost() {
     authority.accept(input);
     const path = input.path, method = input.method;
     let body;
-    if (path === '/api/fs/home') body = { home: '/workspace' };
-    else if (path.startsWith('/api/fs/list')) body = { entries: [
+    if (path === '/api/projects/roots') body = { home: '/workspace', roots: ['/'] };
+    else if (path.startsWith('/api/projects/directories')) body = { path: decodeURIComponent(path.split("?path=")[1]), entries: [
       { name: 'focus', path: '/workspace/focus', isDirectory: true },
       { name: 'second', path: '/workspace/second', isDirectory: true },
       { name: 'third', path: '/workspace/third', isDirectory: true },
     ] };
     else if (path === '/api/git/identities') body = [{ id: 'fixture-profile', name: 'Fixture SSH profile' }];
-    else if (path === '/api/fs/clone') {
+    else if (path === '/api/projects/clone') {
       cloneCount++;
       if (cloneCount !== 1) throw new Error('Clone was replayed after registry failure');
       body = { success: true, path: input.body.destinationPath };
     } else if (path === '/api/yuri/workspaces' && method === 'POST') {
+      if (input.body.path) {
+        const { path, label, activate, prepend } = input.body;
+        if (!activate || !prepend || label !== path.split('/').pop()) throw new Error('Unexpected registration');
+        if (++saves === 1) return { status: 409, body: { message: 'Fixture registry conflict' } };
+        const project = { id: 'fixture-single', label, path };
+        projects = [project, ...projects];
+        return { status: 201, body: { created: true, project, settings: { projects, activeProjectId: project.id } } };
+      }
       const { label, paths, activate, prepend, createWorkspace } = input.body;
       if (activate !== true || prepend !== true || createWorkspace !== true) throw new Error('Unexpected workspace registration flags');
       if (label === 'Combined' && JSON.stringify(paths) !== '["/workspace/second","/workspace/third"]') throw new Error('Unexpected staged directories or order');
@@ -32,10 +40,7 @@ export function createHost() {
       projects = [project, ...projects];
       return { status: 201, body: { project, settings: { projects, activeProjectId: id } } };
     } else if (path === '/api/config/settings' && method === 'GET') body = { projects };
-    else if (path === '/api/config/settings' && method === 'PUT') {
-      if (++saves === 1) return { status: 409, body: { message: 'Fixture registry conflict' } };
-      projects = input.body.projects; body = { projects, activeProjectId: input.body.activeProjectId };
-    } else if (path.startsWith('/api/session?')) body = { data: [{ id: 'fixture-session', title: 'Native global title hit', location: { directory: '/other-project' }, time: { updated: 1 } }], cursor: {} };
+    else if (path.startsWith('/api/session?')) body = { data: [{ id: 'fixture-session', title: 'Native global title hit', location: { directory: '/other-project' }, time: { updated: 1 } }], cursor: {} };
     else if (path.startsWith('/api/yuri/content-search')) {
       if (++contentReads === 1) return { status: 503, body: { message: 'Fixture content offline' } };
       body = { hits: [{ sessionID: 'fixture-session', messageID: 'fixture-message', title: 'Native message hit', directory: '/other-project', snippet: 'Native body match', role: 'assistant', createdAt: 1 }] };
