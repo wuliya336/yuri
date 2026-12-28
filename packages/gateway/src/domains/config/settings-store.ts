@@ -5,6 +5,16 @@ import type { GatewayConfigData } from '../../core/config.ts';
 
 export type Settings = Record<string, unknown>;
 
+export function tabCompletionSettings(settings: Settings) {
+  const { tabCompletionBackend = 'auto', tabCompletionProviderID = '', tabCompletionModelID = '' } = settings;
+  if (tabCompletionBackend !== 'auto' && tabCompletionBackend !== 'codex' && tabCompletionBackend !== 'standard' &&
+    tabCompletionBackend !== 'session' && tabCompletionBackend !== 'off') return;
+  if (typeof tabCompletionProviderID !== 'string' || typeof tabCompletionModelID !== 'string' ||
+    Boolean(tabCompletionProviderID) !== Boolean(tabCompletionModelID) ||
+    [tabCompletionProviderID, tabCompletionModelID].some((id) => id.length > 512 || /\s/.test(id))) return;
+  return { tabCompletionBackend, tabCompletionProviderID, tabCompletionModelID } as const;
+}
+
 export interface SettingsStore {
   readonly read: () => Promise<Settings>;
   readonly persist: (changes: Settings | ((current: Settings) => Settings | Promise<Settings>)) => Promise<Settings>;

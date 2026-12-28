@@ -1,6 +1,6 @@
 # NSH native client
 
-普通会话的下一句建议由会话所在 Host 在每轮成功后生成，推理计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
+普通会话的下一句建议由会话所在 Host 在每轮成功后生成，直接调用提供商或经 Magpie 生成的建议不计入 OpenCode 会话用量，回退到 `session.generate` 时计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。桌面端在已提交文字仍覆盖输入框时不显示或接受建议。
 
 ## Ownership
 

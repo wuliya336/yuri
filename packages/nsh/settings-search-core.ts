@@ -24,10 +24,11 @@ export type SettingsSearchItem = {
   title: I18nKey;
   description?: I18nKey;
   keywords: string;
+  keywordKeys?: readonly I18nKey[];
   desktopOnly?: boolean;
 };
 
-type SearchRow = readonly [SearchPage, string, I18nKey, string, I18nKey?, { desktopOnly?: boolean }?];
+type SearchRow = readonly [SearchPage, string, I18nKey, string, I18nKey?, { desktopOnly?: boolean; keywordKeys?: readonly I18nKey[] }?];
 const toItems = (rows: readonly SearchRow[]): SettingsSearchItem[] =>
   rows.map(([page, id, title, keywords, description, options]) => ({
     page,
@@ -35,7 +36,7 @@ const toItems = (rows: readonly SearchRow[]): SettingsSearchItem[] =>
     title,
     keywords,
     ...(description ? { description } : {}),
-    ...(options?.desktopOnly ? { desktopOnly: true } : {}),
+    ...options,
   }));
 
 const collectionSearchItems: readonly SettingsSearchItem[] = toItems([
@@ -100,6 +101,8 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['summary-ai', 'sessions.default-thinking', 'settings.yuri.defaults.field.defaultThinking', 'thinking reasoning variant 推理 思考'],
     ['summary-ai', 'sessions.default-agent', 'settings.yuri.defaults.field.defaultAgent', 'default agent 默认 智能体'],
     ['summary-ai', 'summary-ai.configuration', 'settings.yuri.defaults.summary.providerModel', 'summary model provider 摘要 模型', 'settings.yuri.defaults.summary.description'],
+    ['summary-ai', 'summary-ai.tab-backend', 'settings.nsh.tabCompletion.backend', 'Tab completion Codex Responses OpenCode generate.text session.generate', 'settings.nsh.tabCompletion.title', { keywordKeys: ['settings.nsh.tabCompletion.standard', 'settings.nsh.tabCompletion.session', 'settings.nsh.tabCompletion.auto', 'settings.nsh.tabCompletion.off'] }],
+    ['summary-ai', 'summary-ai.tab-model', 'settings.nsh.tabCompletion.model', 'Tab completion model provider', 'settings.nsh.tabCompletion.title'],
     ['summary-ai', 'summary-ai.test-connection', 'settings.yuri.defaults.summary.testConnection', 'test connection 连接 测试'],
     ['summary-ai', 'summary-ai.commit-prompt', 'settings.yuri.defaults.summary.commitPrompt', 'git commit prompt 提交 提示词'],
     ['summary-ai', 'summary-ai.title-prompt', 'settings.yuri.defaults.summary.sessionTitlePrompt', 'session title prompt 标题 提示词'],
@@ -132,7 +135,7 @@ export function searchSettingsFields(
   const includeDesktopOnly = options?.desktop !== false;
   return settingsSearchItems.filter(item => {
     if (item.desktopOnly && !includeDesktopOnly) return false;
-    const searchable = `${translate(item.title)} ${item.description ? translate(item.description) : ''} ${pageTitle?.(item.page) ?? ''} ${item.keywords}`.toLocaleLowerCase();
+    const searchable = `${translate(item.title)} ${item.description ? translate(item.description) : ''} ${pageTitle?.(item.page) ?? ''} ${item.keywords} ${item.keywordKeys?.map(key => translate(key)).join(' ') ?? ''}`.toLocaleLowerCase();
     return terms.every(term => searchable.includes(term));
   });
 }

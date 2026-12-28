@@ -62,7 +62,7 @@ import { registerScriptRoutes } from './domains/scripts/routes.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
-import { localProjects } from './domains/config/settings-store.ts';
+import { createSettingsStore, localProjects } from './domains/config/settings-store.ts';
 import type { RegisterRemoteProjectInput } from './domains/remote-hosts/service.ts';
 import { registerProjectOrderConsumer, type SessionMetaSummary } from './domains/workspace/project-order-consumer.ts';
 import {
@@ -1926,6 +1926,12 @@ export async function startGatewayServer(
   ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer, notificationsLayer)));
 
   const automationPortsLayer = Layer.succeed(AutomationPorts, {
+    predictionSettings: createSettingsStore(config).read,
+    predictionClient: () => {
+      const endpoint = runtimeSupervisorRef?.getDefaultEndpoint();
+      if (endpoint && !isLoopbackHostname(new URL(endpoint.url).hostname)) return undefined;
+      return openCodeClient();
+    },
     defaultInstanceId: () => runtimeSupervisorRef?.defaultInstanceId(),
     scriptRunner: () => scriptRunnerRef,
     hasPluginTool: (pluginId, name) => pluginHostRef ? Boolean(pluginHostRef.getTool(pluginId, name)) : undefined,
@@ -2267,6 +2273,7 @@ export async function startGatewayServer(
         return defaultOpenCodeReady;
       },
       onSettingsUpdated: async (changes) => {
+        if (Object.keys(changes).some((key) => key.startsWith('tabCompletion'))) services.nextPrompt.invalidate();
         await options.workspaceOptions?.config?.onSettingsUpdated?.(changes);
         if (typeof changes.questionAutoDelegateEnabled === 'boolean') {
           services.assistants.policies.question.syncEnabled(changes.questionAutoDelegateEnabled);

@@ -666,7 +666,9 @@ describe('config', () => {
       expect(response.text).not.toMatch(/relaySigningKey|relayEncryptionKey|privateJwk|signing-private|encryption-private|relay-secret|password-hash|vapid-private|unknown-value/);
     }
     expect((await call('GET', '/api/config/settings')).data.hasSummaryCustomAPIToken).toBe(true);
-    expect(formatSettingsResponse({})).toEqual({ projects: [] });
+    expect(formatSettingsResponse({})).toEqual({
+      projects: [], tabCompletionBackend: 'auto', tabCompletionProviderID: '', tabCompletionModelID: '',
+    });
   });
 
   it('ignores writes to host-owned keys while persisting sanitized projects', async () => {

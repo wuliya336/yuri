@@ -5,6 +5,8 @@ import type { CanonicalEvent } from '../../core/types.ts';
 import { isPlainObject, json, route } from '../sessions/shared.ts';
 import { isSyncReplica } from '../realtime/projection.ts';
 import { isVisibleSession } from '../sessions/session-index.ts';
+import { tabCompletionSettings } from '../config/settings-store.ts';
+import { modelNextPrompt } from './native-next-prompt.ts';
 import { AutomationOwner, type AutoPolicyOwner } from './owner.ts';
 import { AutomationPorts, type AutomationPortsData } from './ports.ts';
 
@@ -53,6 +55,7 @@ const events = new Set([
 ]);
 
 interface Turn {
+  revision: number;
   sequence?: number;
   created?: number;
   succeeded: boolean;
@@ -60,6 +63,7 @@ interface Turn {
 }
 
 function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwner, 'tryClaim' | 'holdsClaim'>, ports: AutomationPortsData) {
+  let revision = 0;
   const turns = new Map<string, Turn>();
   const generate = async (id: string, turn: Turn, event: CanonicalEvent) => {
     const upstream = ports.upstream;
@@ -68,6 +72,10 @@ function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwn
       console.info(`[next-prompt] session=${id} outcome=not_owner`);
       return;
     }
+    const current = () => turn.revision === revision && turns.get(id) === turn && owner.holdsClaim() &&
+      (!ports.defaultInstanceId || event.instanceId === ports.defaultInstanceId());
+    const settings = tabCompletionSettings(ports.predictionSettings ? await ports.predictionSettings() : {});
+    if (!settings || settings.tabCompletionBackend === 'off' || !current()) return;
     const startedAt = Date.now();
     const path = `/session/${encodeURIComponent(id)}`;
     const result = await upstream(path);
@@ -78,35 +86,36 @@ function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwn
     const session = isPlainObject(result.body.data) ? result.body.data : result.body;
     if (session.id !== id || session.parentID || !isVisibleSession(session) ||
       (isPlainObject(session.time) && session.time.archived)) return;
-    if (turns.get(id) !== turn || !owner.holdsClaim()) {
-      console.info(`[next-prompt] session=${id} outcome=superseded elapsedMs=${Date.now() - startedAt}`);
-      return;
+    if (!current()) return;
+    const directory = isPlainObject(session.location) ? session.location.directory : session.directory;
+    const location = typeof directory === 'string' ? directory : event.directory;
+    const backend = settings.tabCompletionBackend;
+    let resultText = backend === 'session' ? undefined : await modelNextPrompt(
+      ports, session, location, settings, prediction, current, (text) => Boolean(inspectSuggestion(text).text),
+    ).catch(() => undefined);
+    if (!current()) return;
+    if (!resultText) {
+      if (backend !== 'session' && (backend !== 'auto' || settings.tabCompletionProviderID)) return;
+      const response = await upstream(`${path}/generate`, { method: 'POST', body: { prompt: prediction } });
+      if (!current()) return;
+      if (!response.ok || !isPlainObject(response.body)) {
+        console.warn(`[next-prompt] session=${id} stage=generate status=${response.status} elapsedMs=${Date.now() - startedAt}`);
+        return;
+      }
+      const data = response.body.data;
+      if (!isPlainObject(data) || typeof data.text !== 'string') {
+        console.warn(`[next-prompt] session=${id} stage=generate outcome=invalid_payload elapsedMs=${Date.now() - startedAt}`);
+        return;
+      }
+      resultText = data.text;
     }
-    const response = await upstream(`${path}/generate`, { method: 'POST', body: { prompt: prediction } });
-    const elapsedMs = Date.now() - startedAt;
-    if (turns.get(id) !== turn || !owner.holdsClaim()) {
-      console.info(`[next-prompt] session=${id} outcome=superseded elapsedMs=${elapsedMs}`);
-      return;
-    }
-    if (!response.ok || !isPlainObject(response.body)) {
-      console.warn(`[next-prompt] session=${id} stage=generate status=${response.status} elapsedMs=${elapsedMs}`);
-      return;
-    }
-    const data = response.body.data;
-    if (!isPlainObject(data) || typeof data.text !== 'string') {
-      console.warn(`[next-prompt] session=${id} stage=generate outcome=invalid_payload elapsedMs=${elapsedMs}`);
-      return;
-    }
-    const inspected = inspectSuggestion(data.text);
-    console.info(
-      `[next-prompt] session=${id} outcome=${inspected.outcome} rawLen=${data.text.trim().length} textLen=${inspected.text.length} elapsedMs=${elapsedMs}`,
-    );
+    const inspected = inspectSuggestion(resultText);
+    console.info(`[next-prompt] session=${id} outcome=${inspected.outcome} rawLen=${resultText.trim().length} textLen=${inspected.text.length} elapsedMs=${Date.now() - startedAt}`);
     turn.text = inspected.text;
     if (!turn.text) return;
-    const directory = isPlainObject(session.location) ? session.location.directory : session.directory;
     await Effect.runPromise(bus.publish({
       type: 'yuri:session-next-prompt-changed', sessionId: id, instanceId: event.instanceId, persist: false,
-      directory: typeof directory === 'string' ? directory : event.directory,
+      directory: location,
       properties: { sessionID: id },
     }));
   };
@@ -125,21 +134,28 @@ function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwn
     // Bridges may assign a new envelope ID to a replay. A success with no clock
     // stays consumed until another execution starts, even for <NONE> or failure.
     if (succeeded && previous?.succeeded && sequence === undefined && (!created || created === previous.created)) return;
-    const turn: Turn = { sequence: sequence ?? previous?.sequence, created: created ?? previous?.created, succeeded, text: '' };
+    const turn: Turn = { revision, sequence: sequence ?? previous?.sequence, created: created ?? previous?.created, succeeded, text: '' };
     turns.delete(id);
     turns.set(id, turn);
     if (turns.size > 10_000) turns.delete(turns.keys().next().value!);
     if (succeeded) {
-      void generate(id, turn, event).catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[next-prompt] session=${id} outcome=error message=${message}`);
+      void generate(id, turn, event).catch(() => {
+        console.warn(`[next-prompt] session=${id} outcome=error`);
       });
     }
   }
-  return { handleEvent, snapshot: (id: string) => ({ text: turns.get(id)?.text ?? '' }), dispose: () => turns.clear() };
+  return {
+    handleEvent,
+    snapshot(id: string) {
+      const turn = turns.get(id);
+      return { text: turn?.revision === revision ? turn.text : '' };
+    },
+    invalidate() { revision++; },
+    dispose: () => turns.clear(),
+  };
 }
 
-type NextPromptReader = Pick<ReturnType<typeof makeNextPrompt>, 'snapshot'>;
+type NextPromptReader = Pick<ReturnType<typeof makeNextPrompt>, 'snapshot' | 'invalidate'>;
 export class NextPrompt extends Context.Service<NextPrompt, NextPromptReader>()('@yuriai/gateway/NextPrompt') {}
 
 export const NextPromptLive = Layer.effect(NextPrompt, Effect.gen(function* () {
@@ -147,9 +163,9 @@ export const NextPromptLive = Layer.effect(NextPrompt, Effect.gen(function* () {
   const service = makeNextPrompt(bus, yield* AutomationOwner, yield* AutomationPorts);
   yield* Effect.addFinalizer(() => Effect.sync(service.dispose));
   yield* observeCanonicalEvents(bus, { name: 'next-prompt', types: events, handle: service.handleEvent });
-  return { snapshot: service.snapshot };
+  return { snapshot: service.snapshot, invalidate: service.invalidate };
 }));
 
-export function registerNextPromptRoutes(router: GatewayRouter, reader: NextPromptReader) {
+export function registerNextPromptRoutes(router: GatewayRouter, reader: Pick<NextPromptReader, 'snapshot'>) {
   router.get('/api/yuri/session/:id/next-prompt', route((ctx) => json(reader.snapshot(ctx.params.id!))));
 }

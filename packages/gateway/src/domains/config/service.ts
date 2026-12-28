@@ -8,7 +8,7 @@ import { customProviderProtocols, resolveCustomProviderURL } from '../../../../w
 import { expandPath } from '../workspace/fs-service.ts';
 import { body, fail, isRecord, json, required, requestDirectory, route, text, type Body } from '../workspace/http.ts';
 import * as entities from './entities.ts';
-import { localProjects, writeFileAtomic, type Settings, type SettingsStore } from './settings-store.ts';
+import { localProjects, tabCompletionSettings, writeFileAtomic, type Settings, type SettingsStore } from './settings-store.ts';
 
 export { customProviderProtocols, resolveCustomProviderURL };
 
@@ -53,6 +53,7 @@ const WRITABLE_SETTINGS: ReadonlySet<string> = new Set(`
   skillCatalogs smallModelOverride smallModelUseDefault splashBgDark splashBgLight splashFgDark splashFgLight stickyUserHeader
   sttLanguage sttLocalModel sttModel sttProvider sttServerUrl summarizeLastMessage summaryCommitPrompt summaryCustomAPIToken
   summaryCustomBaseURL summaryCustomModelID summaryLength summaryModelID summaryModelMode summaryProviderID
+  tabCompletionBackend tabCompletionProviderID tabCompletionModelID
   summarySessionTitlePrompt summaryThreshold terminalFontSize themeId themeVariant timeFormatPreference toolCallExpansion
   typographySizes uiFont uiLanguage usageAutoRefresh usageCollapsedFamilies usageDisplayMode usageDropdownProviders
   usageExpandedFamilies usageModelGroups usageProviderOrder usageRefreshIntervalMs usageSelectedModels usageShowPredValues usageLowQuotaPercent
@@ -108,6 +109,7 @@ function projectActivity(settings: Settings) {
 /** Response projection: an explicit allowlist, plus sanitized `projects` and secret presence flags. */
 export function formatSettingsResponse(settings: Settings): Settings {
   const result = pick(settings, WRITABLE_SETTINGS);
+  Object.assign(result, tabCompletionSettings(settings) ?? { tabCompletionBackend: 'off', tabCompletionProviderID: '', tabCompletionModelID: '' });
   if (settings.projectOrderActivity) result.projectOrderActivity = projectActivity(settings);
   for (const key of SECRET_SETTINGS) {
     delete result[key];
@@ -356,8 +358,17 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.put('/api/config/settings', route(async (ctx) => {
       const input = await body(ctx, 10 * 1024 * 1024);
       let changes = sanitizeSettingsUpdate(input);
-      const updated = await settings.persist((current) => (changes = input.promoteProjects === undefined
-        ? mergeHubProjectLayout(current, changes) : promoteProjects(current, input.promoteProjects, deps.hubId)));
+      const updated = await settings.persist((current) => {
+        changes = input.promoteProjects === undefined
+          ? mergeHubProjectLayout(current, changes) : promoteProjects(current, input.promoteProjects, deps.hubId);
+        if (Object.keys(changes).some((key) => key.startsWith('tabCompletion'))) {
+          if (!tabCompletionSettings({ ...current, ...changes })) throw fail(400, 'INVALID_TAB_COMPLETION_SETTINGS');
+          for (const key of ['tabCompletionBackend', 'tabCompletionProviderID', 'tabCompletionModelID']) {
+            if (changes[key] === current[key]) delete changes[key];
+          }
+        }
+        return changes;
+      });
       await deps.onSettingsUpdated?.(changes);
       return json(formatSettingsResponse(updated));
     }));

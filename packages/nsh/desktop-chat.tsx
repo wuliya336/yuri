@@ -2994,7 +2994,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const hostWindowFocused = () =>
     props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
   const nextPrompt = createNextPrompt(chat, props.target, (): boolean =>
-    session && current() && viewActive() && hostWindowFocused() && !readOnlyPrompt() && !displayingSubmittedDraft() && !conversationQuotes().length &&
+    session && current() && viewActive() && hostWindowFocused() && !readOnlyPrompt() && !displayingSubmittedDraft() && !submittedText() && !conversationQuotes().length &&
     !dictation.active() && !composer.composing() && !composer.isShellMode() && !chat.historyBusy());
   const composer = createDesktopComposerController({
     nextPrompt,
