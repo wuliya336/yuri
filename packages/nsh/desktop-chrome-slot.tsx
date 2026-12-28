@@ -32,6 +32,7 @@ import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
 import { activeChromeHeaderScrim, activeChromeSlot } from './chrome-decorations-catalog';
+import { customChatBackground, customChatOpacity, loadCustomChatBackground } from './custom-chat-background';
 import { desktopPalette } from './desktop-theme';
 
 const DEFAULT_TILE_SIZE = 256;
@@ -65,12 +66,22 @@ function activeWindowChromeScope(): {
   return { hostID, themeId, activeTheme };
 }
 
+const desktop = platform.os === 'windows' || platform.os === 'macos';
+
+export function hasCustomChatBackground(): boolean {
+  return desktop && !!customChatBackground();
+}
+
 export function hasActiveChromeSlot(slot: GuiChromeSlotId): boolean {
+  if ((slot === 'window.backdrop' || slot === 'workspace.backdrop' || slot === 'sidebar.backdrop') && hasCustomChatBackground()) {
+    return slot === 'window.backdrop';
+  }
   const { hostID, themeId, activeTheme } = activeWindowChromeScope();
   return activeChromeSlot(hostID, themeId, slot, activeTheme) !== undefined;
 }
 
 export function replacesChatAmbientBackdrop(): boolean {
+  if (hasCustomChatBackground()) return true;
   const { hostID, themeId, activeTheme } = activeWindowChromeScope();
   const replaces = (slot: 'window.backdrop' | 'workspace.backdrop') => {
     const spec = activeChromeSlot(hostID, themeId, slot, activeTheme);
@@ -729,12 +740,32 @@ export function DesktopChromeSlot(props: {
   active?: () => boolean;
   /** Defer initial mount until `active()` is first true for the current theme, then keep mounted to avoid reload flicker. */
   lazy?: boolean;
+  standaloneWallpaper?: boolean;
   quiet?: boolean;
   compact?: boolean;
   scale?: number;
   testID?: string;
   containerStyle?: ViewStyle;
 }) {
+  if (desktop && (props.slot === 'workspace.backdrop' || props.slot === 'sidebar.backdrop') && !props.standaloneWallpaper) {
+    return <If when={!hasCustomChatBackground()}><ThemeChromeSlot {...props} /></If>;
+  }
+  if (desktop && (props.slot === 'window.backdrop' || props.standaloneWallpaper)) {
+    void loadCustomChatBackground().catch(() => {});
+    return (
+      <If when={!hasCustomChatBackground()} else={
+        <View testID="desktop-chat-wallpaper" accessible={false} accessibilityElementsHidden style={{ ...props.containerStyle, pointerEvents: 'none', opacity: customChatOpacity() / 100 }}>
+          <Image testID="custom-chat-background" accessible={false} fadeDuration={0} src={customChatBackground()} style={{ width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }} />
+        </View>
+      }>
+        {props.standaloneWallpaper ? null : <ThemeChromeSlot {...props} />}
+      </If>
+    );
+  }
+  return <ThemeChromeSlot {...props} />;
+}
+
+function ThemeChromeSlot(props: Parameters<typeof DesktopChromeSlot>[0]) {
   const active = props.active ?? (() => true);
   const scale = () => props.scale ?? (props.compact ? 0.78 : 1);
   const spec = memo(() => {

@@ -236,7 +236,7 @@ function loadSessionComposer() {
         if (id === './composer-attachment-menu') return { NativeComposerAttachmentMenu: 'NativeComposerAttachmentMenu' };
         if (id === './composer-surface') return { androidChatComposerSurface: () => ({}), nativeComposerSurface: { borderRadius: 24 }, NativeSessionGlass: 'NativeSessionGlass' };
         if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
-        if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot' };
+        if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot', hasCustomChatBackground: () => false };
         if (id === './desktop-theme') return { desktopColorWithAlpha: () => '#ff0000', mobileComposerFrostBorderStyle: () => ({}) };
         if (id === './Icon') return { Icon: 'Icon' };
         if (id === './i18n') return { t: (k: string) => k };
@@ -650,13 +650,15 @@ describe('iPad wide-layout composer autofocus suppression & solid bottom-left di
             };
           }
           if (id === './desktop-theme') return { desktopPalette: () => ({ foreground: '#fff', mutedForeground: '#999', primary: '#0af', border: '#333', background: '#000' }) };
+          if (id === './custom-chat-background') return { customChatBackground: () => '' };
           throw new Error(`Unexpected dependency in desktop-chrome-slot: ${id}`);
         },
       },
     );
 
     const { DesktopChromeSlot } = exports as unknown as typeof import('./desktop-chrome-slot');
-    const ifNode = DesktopChromeSlot({ slot: 'composer.frame', containerStyle: { pointerEvents: 'none' } }) as unknown as Node;
+    const themeSlot = DesktopChromeSlot({ slot: 'composer.frame', containerStyle: { pointerEvents: 'none' } }) as unknown as Node;
+    const ifNode = (themeSlot.type as (props: Record<string, unknown>) => Node)(themeSlot.props);
     const renderMounted = ifNode.children[0] as (resolved: () => unknown) => Node;
     const mountedProps = renderMounted(() => ({
       layers: [{ id: 'left-snow', anchor: 'top-left', width: 124, height: 24, onPress: { type: 'playMotion' } }],

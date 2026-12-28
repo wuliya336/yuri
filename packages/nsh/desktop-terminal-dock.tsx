@@ -36,6 +36,7 @@ import {
   type DesktopShellLogRequest,
   useDesktopWindowActions,
 } from './desktop-state';
+import { hasCustomChatBackground } from './desktop-chrome-slot';
 import {
   desktopColorWithAlpha,
   desktopElevatedPaneStyle,
@@ -116,6 +117,8 @@ export function DesktopTerminalDock() {
     schedulePersistDesktopLayout,
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
+  const hasWallpaper = computed(() => hasCustomChatBackground());
+  const terminalBackground = () => hasWallpaper() ? 'transparent' : p().background;
   const ownerWindowId = useDesktopWindowState().windowId;
   const [dock, setDock] = createStore<{
     tabs: DesktopTerminalTab[];
@@ -1748,7 +1751,7 @@ export function DesktopTerminalDock() {
       }}
       style={{
         flex: 1,
-        backgroundColor: p().background,
+        backgroundColor: terminalBackground(),
         paddingHorizontal: 8,
         paddingBottom: 8,
         paddingTop: 4,
@@ -1761,6 +1764,7 @@ export function DesktopTerminalDock() {
           ...(typeof desktopElevatedPaneStyle === 'function'
             ? desktopElevatedPaneStyle(14)
             : { borderRadius: 14, backgroundColor: p().card }),
+          ...(hasWallpaper() ? { backgroundColor: desktopColorWithAlpha(p().card, 0.45) } : {}),
           overflow: 'hidden',
           flexDirection: 'column',
         }}
@@ -2246,7 +2250,7 @@ export function DesktopTerminalDock() {
           paddingRight: 6,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: p().background,
+          backgroundColor: terminalBackground(),
         }}
       >
         <Each of={dock.tabs()} key={tab => tab.id}>
@@ -2617,7 +2621,7 @@ export function DesktopTerminalDock() {
                         ? { width: 0, height: 0, backgroundColor: 'transparent' }
                         : { width: 2, backgroundColor: p().foreground }
                     }
-                    style={{ flex: 1, backgroundColor: p().background }}
+                    style={{ flex: 1, backgroundColor: terminalBackground() }}
                     onMouseMove={() => {
                       lastSurfaceHoveredTabId = tab().id;
                     }}

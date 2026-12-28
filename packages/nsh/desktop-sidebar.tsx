@@ -107,7 +107,7 @@ import {
   DesktopConnectingState,
   DesktopTasksAllDoneEmpty,
 } from './desktop-illustrations';
-import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { DesktopChromeSlot, hasCustomChatBackground } from './desktop-chrome-slot';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import {
@@ -4952,7 +4952,7 @@ export function DesktopSidebar(props: {
           flex: 1,
           height: '100%',
           position: 'relative',
-          ...desktopGlassSidebarStyle(16),
+          ...desktopGlassSidebarStyle(16, hasCustomChatBackground()),
           overflow: 'hidden',
           flexDirection: 'column',
         }}

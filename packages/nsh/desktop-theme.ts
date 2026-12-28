@@ -738,7 +738,7 @@ function resolveActiveChromeRim(kind: 'composerRim' | 'sidebarRim') {
  * Floating inset macOS 26 Liquid Glass sidebar card (`NSGlassEffectView`),
  * with a subtle tint and contact shadow to separate it from the workspace.
  */
-export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
+export function desktopGlassSidebarStyle(radius = 16, wallpaper = false): ViewStyle {
   const p = desktopPalette();
   const rim = resolveActiveChromeRim('sidebarRim');
   const frostBorder = rim
@@ -750,6 +750,14 @@ export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
         ),
       }
     : { borderWidth: 0 };
+  if (wallpaper) {
+    return {
+      borderRadius: radius,
+      borderCurve: 'continuous',
+      ...frostBorder,
+      backgroundColor: desktopColorWithAlpha(p.sidebar, 0.24),
+    };
+  }
   if (hasMacGlass()) {
     return {
       borderRadius: radius,
@@ -885,6 +893,15 @@ export function mobileComposerFrostBorderStyle(radius: number): ViewStyle {
     borderRadius: radius,
     borderWidth: 1,
     borderColor: desktopColorWithAlpha(ice, alpha),
+  };
+}
+
+export function desktopWallpaperComposerStyle(): ViewStyle {
+  return {
+    backgroundColor: desktopColorWithAlpha(desktopPalette().composerSurface, 0.4),
+    glassEffect: undefined,
+    glassTintColor: undefined,
+    backdropFilter: undefined,
   };
 }
 

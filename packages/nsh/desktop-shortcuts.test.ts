@@ -1666,6 +1666,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
         };
         return { ...actions, useDesktopWindowActions: () => actions };
       }
+      if (id === './desktop-chrome-slot') return { hasCustomChatBackground: () => false };
       if (id === './desktop-theme') {
         return {
           desktopColorWithAlpha: (c: string) => c,

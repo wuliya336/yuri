@@ -400,6 +400,9 @@ describe('Desktop NSH session switch composer focus', () => {
           };
           return { ...actions, useDesktopWindowActions: () => actions };
         }
+        if (id === './desktop-chrome-slot') return { hasCustomChatBackground: () => false };
+        if (id === './desktop-selection') return { desktopAddConversationQuote: () => {} };
+        if (id === './desktop-terminal-file-link') return { extractTerminalPathCandidates: () => [] };
         if (id === './desktop-theme') {
           return {
             desktopColorWithAlpha: (c: string) => c,

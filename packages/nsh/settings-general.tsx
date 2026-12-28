@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, Image, lifecycle, Picker, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
@@ -12,6 +12,15 @@ import {
   loadChatAmbientBackdropPreference,
   setChatAmbientBackdropEnabled,
 } from './chat-ambient-backdrop-preference';
+import {
+  clearCustomChatBackground,
+  customChatBackground,
+  customChatOpacity,
+  loadCustomChatBackground,
+  MAX_CHAT_BACKGROUND_BYTES,
+  setCustomChatBackgroundFile,
+  setCustomChatOpacity,
+} from './custom-chat-background';
 import { deviceAppearance, loadDeviceAppearance, saveDeviceCodeFontSize, saveDeviceEditorFontSize } from './device-appearance';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
@@ -24,6 +33,7 @@ import { androidNavigationHeaderTopInset } from './navigation-inset';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
   createStore,
+  SettingsActionButton,
   SettingsConfirmButton,
   SettingsGroup,
   SettingsHeaderIconButton,
@@ -127,6 +137,55 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
 
   const showSaved = () => setS('toast', { kind: 'success', title: t('filesView.editor.saved') });
   const showError = (title: string) => setS('toast', { kind: 'error', title });
+
+  const wallpaperBusy = signal(false);
+  let wallpaperGeneration = 0;
+  effect(() => {
+    if (!isDesktop() || props.active === false) return;
+    const generation = ++wallpaperGeneration;
+    wallpaperBusy.set(true);
+    untracked(() => {
+      void loadCustomChatBackground().catch(() => {
+        if (generation === wallpaperGeneration) showError(t('chat.chatInput.toast.reloadFailed'));
+      }).finally(() => {
+        if (generation === wallpaperGeneration) wallpaperBusy.set(false);
+      });
+    });
+    cleanup(() => { wallpaperGeneration++; });
+  });
+
+  async function changeWallpaper(action: 'choose' | 'remove' | number) {
+    if (wallpaperBusy() || !pageCurrent()) return;
+    const generation = wallpaperGeneration;
+    const current = () => generation === wallpaperGeneration && pageAlive && pageCurrent();
+    wallpaperBusy.set(true);
+    setS('toast', null);
+    try {
+      if (typeof action === 'number') return await setCustomChatOpacity(action);
+      if (action === 'remove') return await clearCustomChatBackground();
+      const [picked] = await Picker.pickFiles({
+        maxSize: MAX_CHAT_BACKGROUND_BYTES,
+        filters: [{ name: t('settings.yuri.visual.field.chatWallpaper'), extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      });
+      if (!picked || !current()) return;
+      if (picked.status === 'tooLarge' || picked.size > MAX_CHAT_BACKGROUND_BYTES || (picked.file && picked.file.size > MAX_CHAT_BACKGROUND_BYTES)) {
+        throw new Error('image_too_large');
+      }
+      if (!picked.file) throw new Error('invalid_image');
+      await setCustomChatBackgroundFile(picked.file);
+    } catch (error) {
+      if (!current()) return;
+      switch (error instanceof Error ? error.message : '') {
+        case 'image_too_large': return showError(t('settings.yuri.visual.field.chatWallpaperTooLarge'));
+        case 'image_dimensions': return showError(t('settings.yuri.visual.field.chatWallpaperDimensions'));
+        case 'invalid_image': return showError(t('settings.yuri.visual.field.chatWallpaperInvalid'));
+        case 'image_processing_failed': return showError(t('settings.yuri.visual.field.chatWallpaperProcessingFailed'));
+        default: return showError(t('settings.yuri.visual.field.chatWallpaperFailed'));
+      }
+    } finally {
+      if (generation === wallpaperGeneration) wallpaperBusy.set(false);
+    }
+  }
 
   const brandValue = signal<SidebarBrandPreference | null>(null);
   const brandReadBusy = signal(false);
@@ -621,6 +680,40 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
               onChange={next => { void saveAmbientBackdrop(next); }}
             />
           </SettingsTarget>
+
+          <If when={isDesktop()}>
+            <SettingsTarget id="appearance.chat-wallpaper" target={props.target} onReveal={navigation.reveal}>
+              <SettingsRow separated label={t('settings.yuri.visual.field.chatWallpaper')}>
+                <View class="flex-row flex-wrap items-center justify-end gap-2 min-w-0">
+                  <If when={!!customChatBackground()}>
+                    <Image accessible={false} fadeDuration={0} src={customChatBackground()} style={{ width: 48, height: 32, objectFit: 'cover', borderRadius: 4 }} />
+                  </If>
+                  <SettingsActionButton
+                    compact
+                    testID="settings-general-wallpaper-choose"
+                    label={t(customChatBackground() ? 'settings.yuri.visual.field.chatWallpaperReplace' : 'settings.yuri.visual.field.chatWallpaperChoose')}
+                    disabled={wallpaperBusy()}
+                    onPress={() => { void changeWallpaper('choose'); }}
+                  />
+                  <If when={!!customChatBackground()}>
+                    <SettingsActionButton compact testID="settings-general-wallpaper-remove" label={t('chat.fileAttachment.actions.removeImage')} disabled={wallpaperBusy()} onPress={() => { void changeWallpaper('remove'); }} />
+                  </If>
+                </View>
+              </SettingsRow>
+              <If when={!!customChatBackground()}>
+                <SettingsRow separated label={t('settings.yuri.visual.field.chatWallpaperOpacity')}>
+                  <SettingsSelect
+                    testID="settings-general-wallpaper-opacity"
+                    label={t('settings.yuri.visual.field.chatWallpaperOpacity')}
+                    value={String(customChatOpacity())}
+                    items={Array.from({ length: 12 }, (_, i) => ({ value: String((i + 1) * 5), title: `${(i + 1) * 5}%` }))}
+                    disabled={wallpaperBusy()}
+                    onChange={next => { void changeWallpaper(Number(next)); }}
+                  />
+                </SettingsRow>
+              </If>
+            </SettingsTarget>
+          </If>
 
           <SettingsTarget id="appearance.language" target={props.target} onReveal={navigation.reveal}>
             <SettingsRow separated label={t('settings.appearance.language.label')}>

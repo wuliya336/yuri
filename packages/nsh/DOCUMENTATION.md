@@ -4,7 +4,7 @@
 
 ## Ownership
 
-`window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加任意装饰，拼豆仍由用户开关控制。只要另一个槽位仍接管背景，拼豆就让位。示例见 `examples/fluid-glow`。
+`window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加任意装饰，拼豆仍由用户开关控制。只要另一个槽位仍接管背景，拼豆就让位。示例见 `examples/fluid-glow`。Windows 和 macOS 通过 `custom-chat-background.ts` 在本机设置壁纸并暂停拼豆。主窗口在 `window.backdrop` 统一绘制一次，半透明侧栏与聊天或新建会话共享壁纸，隐藏主题的 `sidebar.backdrop` 和 `workspace.backdrop`。Mini Chat 在独立窗口的 `workspace.backdrop` 绘制一次，清除后恢复主题与原开关。启用壁纸时，普通聊天、新建会话和 Mini Chat 的输入卡片使用 40% 不透明度的主题底色，隐藏 `composer.backdrop` 和底部遮罩，聊天记录在输入区上缘渐隐。图片与透明度（5%–60%，默认 20%）分别保存到 NSH Storage，不同步到网关。按文件内容识别 PNG、JPEG、静态 WebP，原图限 20 MiB、单边 8192 像素、总计 35389440 像素（含 DCI 8K）。PNG 去除文本、时间、填充块和 IEND 后的附加数据，数据 URI 超过 1.5 MiB 时在本机等比缩小为 PNG，处理或保存失败时保留原背景。Windows 上对生成的 Base64 数据 URI 调用一次 `decodeURIComponent` 以生成完整字符串，避免 NSH 画布直接绘制拼接字符串时静默输出透明图。
 
 桌面主机画像的 `defaultModel` 仅记录用户指定的委派模型（`providerID/modelID`）。按需读取 `GET /api/hosts/:hostId/models` 提供候选，远端默认模型不会自动填入。可离线手填，未改动时省略该字段，清空已保存的值时向 metadata 发送 `null`，恢复继承父会话模型。
 

@@ -39,7 +39,7 @@ import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-comp
 import { magicCommand } from './composer';
 import { localSessionReferenceCandidates } from './composer-references';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
-import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { DesktopChromeSlot, hasCustomChatBackground } from './desktop-chrome-slot';
 import { bindChatAmbientBackdropSession, ChatAmbientBackdrop } from './chat-ambient-backdrop';
 import type { ChatAmbientBackdropId } from '../ui/src/lib/chatAmbientBackdrop';
 import { WelcomeHeroArtwork } from './welcome-hero-artwork';
@@ -188,6 +188,7 @@ import {
   desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassComposerStyle,
+  desktopWallpaperComposerStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -3615,14 +3616,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           activeBackdropId = id;
         }}
       />
-      <If when={!miniChat}>
-        <DesktopChromeSlot
-          slot="workspace.backdrop"
-          active={isDraftActive}
-          containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
-        />
-      </If>
-      <If when={launchTransitionActive()}>
+      <DesktopChromeSlot
+        slot="workspace.backdrop"
+        standaloneWallpaper={miniChat}
+        active={isDraftActive}
+        containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+      />
+      <If when={launchTransitionActive() && !hasCustomChatBackground()}>
         <View
           accessible={false}
           accessibilityElementsHidden
@@ -4523,6 +4523,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             style={{
               position: 'relative',
               ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
+              ...(hasCustomChatBackground() ? desktopWallpaperComposerStyle() : {}),
               paddingHorizontal: 16,
               paddingTop: 14,
               paddingBottom: 10,
@@ -4531,11 +4532,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               ...desktopDictationRingStyle(dictation.listening()),
             }}
           >
-          <DesktopChromeSlot
-            slot="composer.backdrop"
-            active={isDraftActive}
-            containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
-          />
+          <If when={!hasCustomChatBackground()}>
+            <DesktopChromeSlot
+              slot="composer.backdrop"
+              active={isDraftActive}
+              containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+            />
+          </If>
           <If when={displayedDraftAttachments().length > 0}>
             <View
               ref={r => {

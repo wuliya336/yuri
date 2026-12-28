@@ -110,6 +110,11 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
 
   const modules: Record<string, unknown> = {
     nsh: nshStub,
+    './custom-chat-background': {
+      customChatBackground: () => '',
+      customChatOpacity: () => 20,
+      loadCustomChatBackground: async () => {},
+    },
     '../ui/src/lib/gui-plugins/builtin-christmas-skin': { BUILT_IN_CHROME_DECORATIONS, getBuiltInChromeDecorations },
     '../ui/src/lib/gui-plugins/chrome-decorations': chromeDecorationsMod,
     '../ui/src/contexts/theme-validation': { isValidTheme },

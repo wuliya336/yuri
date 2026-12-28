@@ -500,6 +500,7 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
         };
       }
       if (id === './desktop-terminal-file-link') return desktopTerminalFileLink;
+      if (id === './desktop-chrome-slot') return { hasCustomChatBackground: () => false };
       if (id === './desktop-theme') {
         return {
           desktopColorWithAlpha: (c: string) => c,

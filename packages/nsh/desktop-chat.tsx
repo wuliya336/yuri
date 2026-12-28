@@ -139,7 +139,7 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import { DesktopChatEmptyState, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
-import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { DesktopChromeSlot, hasCustomChatBackground } from './desktop-chrome-slot';
 import { ChatAmbientBackdrop } from './chat-ambient-backdrop';
 import { createDesktopComposerController } from './desktop-composer-controller';
 import { createNextPrompt } from './chat-next-prompt';
@@ -207,6 +207,7 @@ import {
   desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassComposerStyle,
+  desktopWallpaperComposerStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -688,6 +689,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const session = props.target.kind === 'session';
   const assistantSurface = () => props.assistantSurface === true;
   const contextPanel = () => props.contextPanel === true;
+  const wallpaperComposer = () => !assistantSurface() && !contextPanel() && hasCustomChatBackground();
   const workStatusInline = computed(
     () =>
       session &&
@@ -4453,9 +4455,10 @@ export function DesktopChat(props: DesktopChatProps) {
           active={viewActive}
         />
       </If>
-      <If when={!props.miniChat && viewActive()}>
+      <If when={viewActive()}>
         <DesktopChromeSlot
           slot="workspace.backdrop"
+          standaloneWallpaper={props.miniChat}
           active={viewActive}
           quiet
           containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
@@ -4569,7 +4572,19 @@ export function DesktopChat(props: DesktopChatProps) {
 
         <If when={!openingHistory() && !coldHistoryError()}>
           <View
-            style={{ flex: 1, position: 'relative', ...contentRevealMotion.style }}
+            style={{
+              flex: 1,
+              position: 'relative',
+              ...contentRevealMotion.style,
+              maskImage: (() => {
+                if (!wallpaperComposer() || sendFlight.pending()) return undefined;
+                const height = ui.viewportHeight();
+                const inset = ui.composerHeight();
+                if (!height || !inset) return undefined;
+                const stop = (offset: number) => Math.max(0, 100 * (height - inset - offset) / height);
+                return `linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,1) ${stop(16)}%, rgba(0,0,0,0) ${stop(0)}%, rgba(0,0,0,0) 100%)`;
+              })(),
+            }}
             onLayout={() => { if (untracked(viewActive)) scheduleListReveal(); }}
           >
                 <List
@@ -5441,7 +5456,7 @@ export function DesktopChat(props: DesktopChatProps) {
           zIndex: 11,
         }}
       >
-        <If when={!assistantSurface()}>
+        <If when={!assistantSurface() && !wallpaperComposer()}>
           <View
             testID="desktop-composer-scrim"
             accessible={false}
@@ -5665,6 +5680,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   style={{
                     position: 'relative',
                     ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
+                    ...(wallpaperComposer() ? desktopWallpaperComposerStyle() : {}),
                     paddingHorizontal: 16,
                     paddingTop: 14,
                     paddingBottom: 10,
@@ -5673,11 +5689,13 @@ export function DesktopChat(props: DesktopChatProps) {
                     ...desktopDictationRingStyle(dictation.listening()),
                   }}
                 >
-                  <DesktopChromeSlot
-                    slot="composer.backdrop"
-                    active={viewActive}
-                    containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
-                  />
+                  <If when={!wallpaperComposer()}>
+                    <DesktopChromeSlot
+                      slot="composer.backdrop"
+                      active={viewActive}
+                      containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+                    />
+                  </If>
                   <If when={displayedAttachments().length > 0}>
                     <View
                       ref={v => { composerAttachmentStrip = v; }}
@@ -6093,6 +6111,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       position: 'relative',
                       width: '100%',
                       ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
+                      ...(wallpaperComposer() ? desktopWallpaperComposerStyle() : {}),
                       paddingHorizontal: 16,
                       paddingTop: 14,
                       paddingBottom: 10,
