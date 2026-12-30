@@ -4,6 +4,8 @@
 
 ## Ownership
 
+桌面「用量与套餐」的统计和剩余额度共用窗口底色及 `window.backdrop` 装饰，页面根容器不铺实色背景。
+
 `window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加装饰，拼豆仍由「对话动态背景」控制。只要另一个槽位接管背景，拼豆就让位。Fluid Glow 作为独立插件使用窗口背景槽位，移除该插件后恢复原有槽位和标题栏遮罩。[Fluid Glow 安装与停用](../../examples/fluid-glow/README.md)
 
 Windows 和 macOS 通过 `custom-chat-background.ts` 在本机设置壁纸并暂停拼豆。主窗口在 `window.backdrop` 统一绘制一次，半透明侧栏与聊天或新建会话共享壁纸，隐藏主题的 `sidebar.backdrop` 和 `workspace.backdrop`。Mini Chat 在独立窗口的 `workspace.backdrop` 绘制一次，清除后恢复主题与原开关。启用壁纸时，普通聊天、新建会话和 Mini Chat 的输入卡片使用 40% 不透明度的主题底色，隐藏 `composer.backdrop` 和底部遮罩，聊天记录在输入区上缘渐隐。图片与透明度（5%–60%，默认 20%）分别保存到 NSH Storage，不同步到网关。按文件内容识别 PNG、JPEG、静态 WebP，原图限 20 MiB、单边 8192 像素、总计 35389440 像素（含 DCI 8K）。PNG 去除文本、时间、填充块和 IEND 后的附加数据，数据 URI 超过 1.5 MiB 时在本机等比缩小为 PNG，处理或保存失败时保留原背景。Windows 上对生成的 Base64 数据 URI 调用一次 `decodeURIComponent` 以生成完整字符串，避免 NSH 画布直接绘制拼接字符串时静默输出透明图。
@@ -98,7 +100,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | 模块 | 职责 |
 | --- | --- |
 | `App.tsx` | 挂载原生应用 |
-| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局；共用 `createSwipeNotice` 支持水平左/右滑（含桌面触控板双指左右滑与 NSH grant 重置后的累计位移/快速轻拂补偿）与顶部 Toast 向上滑丢弃，`DesktopToastHost` 与 `desktop-ssh-notice` 去除关闭图标并复用左右滑手势丢弃 |
+| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态；提供桌面与移动端共用的会话执行错误提示解析与去重器（`resolveNativeChatErrorNotice` / `createExecutionErrorNoticeTracker`）。会话目标、执行失败与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局；共用 `createSwipeNotice` 支持水平左/右滑（含桌面触控板双指左右滑与 NSH grant 重置后的累计位移/快速轻拂补偿）与顶部 Toast 向上滑丢弃，`DesktopToastHost` 与 `desktop-ssh-notice` 去除关闭图标并复用左右滑手势丢弃 |
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；桌面宿主（`host.params.desktop === true` 或 `nsh/desktop` 可用的 macOS/Windows/Linux）挂载 `YuriDesktopApp`，移动端继续挂载 `YuriNativeApp`；后续失败保持页面并提供显式重试 |
 | `desktop-application.tsx` / `desktop-state.ts` / `desktop-host-pool.ts` / `desktop-window-manager.ts` / `desktop-theme.ts` | PC 桌面端多主窗口与多活实例 Composition Root、窗口级隔离状态（`DesktopWindowStateProvider`）、引用计数多活连接池（`HostRuntimeProvider` / `desktopHostPool`，同 Host 多窗复用 SSE 与 SWR、跨 Host 并发互不干扰）、启动加载设备级聊天偏好（含 `persistChatDraft`）、Quit 冻结快照与失焦/关窗/退出统一刷盘活跃草稿及窗口布局（含右侧工作台已打开的 `file`/`diff`/`context`/`browser`/`chat` 标签页、活跃标签、浏览器地址与按会话隔离的工作区快照，排除内存态 `btw` 并在无标签且未开文件/Git 栏或 Host 切换回退时自动收起避免空白面板）、冷启动多窗口连接恢复（含自动重建 SSH 隧道）、macOS 平台保持驻留（`Application.setQuitMode('platform')`）、主窗口 `closeOnPress: false` 拦截卸载子树并隐藏复用以及 `Application.on('reopen')` 响应 Dock 点击聚焦/最小化直还原/全关后按 `lastClosedWindow` 重开工作区（以 `listOpenDesktopWindowIds` 为权威打开列表）、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）、原生应用菜单（含 `Mod+Shift+N` 新建窗口）与窗口作用域快捷键映射。主窗口无可用绑定时启动托管本机服务，远程连接失败页也可主动切换本机。原生连接列表在本机注册或 SSH 恢复后重新包含原绑定时，窗口自动获取新的运行时。 |
 | `desktop-browser-url.ts` / `desktop/src/browser_proxy.rs` / `mobile-loopback-preview-sheet.tsx` | PC 桌面端与移动端本地服务链接交互对齐：聊天、BTW 侧聊与 Markdown 文件预览中点击本地回环 URL（`localhost` / `127.0.0.1` / `0.0.0.0` / `[::1]`）一律在桌面内置浏览器侧边栏（`desktopOpenBrowserTab`）或移动端半幅层内嵌 WebView 预览（`MobileLoopbackPreviewSheet`，复用 `NativeSheet` + `ResourceHTMLView` 的 `kind: 'loopback'` 挂载模式，并在顶栏提供 URL 展示、一键复制 URL、刷新与关闭；iOS/Android `ResourceWebPreviewBridge` 同时为 `resources.web.present` 保留半幅层呈现与复制 URL 动作）打开而非跳转系统浏览器。桌面内置浏览器在本机直连时直接加载；当处于 Relay、SSH、LAN 远程或 Hub 远端主机连接时，经 `desktop.browserProxy.resolve` / `desktop.browserProxy.release` 在客户端创建按需回环 HTTP/WS 反向代理，复用 Host `/api/gui-network/ws`（或 `/api/hosts/:hostId/api/gui-network/ws`）与 E2EE Relay 隧道转发全部路径、Cookie、流式响应与 WebSocket，并将 `Host`/`Origin`/`Referer` 及同源 `Location` 重写且在地址栏回显逻辑地址；切源、关标签或 Host 断开时自动释放监听与隧道租约。 |
@@ -379,7 +381,9 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 收到有效执行事件、索引提示或重连时，同一 Host 租约和目标下的后续核验不再复用此前发出的活动查询。并发读取各自合并期间收到的执行事件，只有最新读取可以更新全局状态。桌面聊天已有的状态读取也交给所属 Host 的 `sessionWork` 核验后台会话，发现漏收根会话结束事件时同步未读快照。已知执行集合为空时，遇到临时读取故障最多再试两次，间隔 3 秒和 6 秒。
 - 任务卡的运行状态由实时会话、后代和 Shell 决定。会话自身优先使用 Host 的 `session.execution.started` 事件时间，其次复用 WebView 远程任务的会话索引时间。只有后代或 Shell 在运行时，使用当前活跃工作中最早的可用 Host 时间。Host 没有起点时，显示客户端首次确认持续运行后的时长下限（`≥`），实时状态结束后清除该下限。会话覆盖任务页或同一 Host 的应用切后台时保留最近已知状态与起点。后台退役读写和事件租约，回前台用新租约重新确认状态，成功的空快照移除对应的运行标记。切换 Host 或重新授权会清理保留状态。定时器仅在任务页可交互且应用在前台时运行，恢复后从原起点按实际时间计算，到达下一秒或分钟时更新同一个文本节点。
 - 项目首页「置顶」仅展示手动置顶的会话，列表为空时隐藏。手机端本地与远程置顶会话在图钉左侧单独显示未读圆点，已读后标题位置不变。待回答、待授权和运行中状态优先显示。置顶区的计数和拖排范围按置顶成员计算。
-- 已归档筛选合并现有 `archived=true` 分页与 Host 索引明确提供的 settled 记录，以已加载记录的归档/settle 时间排序。仅筛选可见时读取；搜索覆盖或切换筛选保留已加载页、游标和失败状态。真实归档卡片复用 `createSettingsArchiveRestore`，按会话自身目录恢复；回读失败保留卡片并在原行显式重试，确认后只移除该卡片，不重置列表游标。
+- 已归档筛选合并 Host `/api/yuri/session-index/archives?tasks=true` 分页与索引内的 settled 记录，按归档时间排序。索引内的任务以实时状态和当前索引为准。仅筛选可见时读取，搜索覆盖或切换筛选保留已加载页、游标和失败状态。任务归档只写 settle，项目会话归档按自身目录写 archive，桌面快捷键按当前视图选择相同操作。恢复失败保留卡片并在原行显式重试。
+- 设置的已归档会话按归档时间倒序混排。副标题和可搜索的项目筛选器共用项目图标，副标题列出项目名、分支、目录及归档时间。分支优先读取会话记录，缺失时使用目录索引中的当前分支。会话搜索支持路径和分支，筛选时继续读取后续页。点标题预览，行尾直接恢复。手动归档任务即使已离开目录索引头部仍可预览和恢复。旧 Host 缺少归档接口时使用上游根会话分页及 Yuri 归档元数据，无法补齐索引外的手动任务归档。
+- 定时任务的分支按 `fork.sessionID` 识别。列表、搜索、归档和未读处理保留分支身份，忽略继承的定时任务隐藏标记和标题前缀。标题里的 `(fork #1)` 本身不能证明分支身份。
 - 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。分支未加载时显示占位，确认非 Git 才显示项目路径。
 - 普通会话与 WebView 共用 Host 的 `/api/yuri/session-unread` 与 `yuri:session-unread-changed`。前台首次连接、产品事件流就绪、客户端或上游重连、未读版本通知触发快照读取。临时错误最多重试两次，期间保留上一份快照。保留挂载的项目与任务页随前台 Host 代际切换未读订阅；桌面端由各 `HostRuntimeInstance` 独立持有 per-Host 未读与阻塞 attention，多窗口共享同一 Host 订阅且按窗口槽位与焦点状态门控已读确认，不同 Host 互不退役。后台任务结束后，实时完成标记先显示未读，最多保留 15 秒或直到 Host 接手，数量与已提交记录取最大值。当前打开且聚焦的会话只确认所见版本，写入失败恢复 Host 标记，显式手动未读保留到再次打开；远程会话在打开、右键切换及活跃查看期间同步目标 Host 的 `/api/yuri/session-unread`。明确不支持该接口的旧 Host 使用原有本地标记。
 - 若临时未读标记在保留期过半时仍未收到对应版本，同一 Host 的待确认标记合并补读一次。已读、已被新版本接管或已退役的标记不触发补读。
@@ -637,7 +641,8 @@ PC 主控端在原生输入队列处理复制、剪切和粘贴。复制或剪�
 
 - macOS 的 `curtain` 隐私屏保使用官网同款 Yuri 头像和 `desktop/native/remote_control.svg`。Core Animation 让光波从远处的头像沿弧线传到近处的显示器，随后屏幕亮起、指针点选。动画仅在本机显示，不读取远端画面或指针位置。开启「减少动态效果」后立即改为静态图。单按 Esc 的退出提示随双按时限一起失效。
 - 桌面侧栏「设备连接」打开时，`desktop.remoteDesktop.available` 分别用保存的出站连接认证并读取目标的 `GET /api/remote-desktop`。只给 `supported && enabled` 的目标显示「远程桌面」，打开既有独立窗口，不激活实例或改变最近使用顺序。`/api/client-auth/clients` 的入站设备只提供在线状态。实际打开仍要通过授权、权限和占用检查。
-- 画质和光标模式随 `hello` 发送，只有偏好变化才重发。H.264 自动、高清、省流档的 1080p 基准分别为 10、20、2 Mbps，像素倍率限制在 0.5 到 2.5。原生发送端最多保留 3 个在途视频帧，积压或等待超过 150 ms 时放弃受影响的参考帧链，排空后要求关键帧。JPEG 仍逐帧确认，包括 v2 协商后硬件编码失败的回退。
+- 画质和光标模式随 `hello` 发送，只有偏好变化才重发。H.264 自动、高清、省流档的 1080p 基准分别为 10、20、2 Mbps，像素倍率限制在 0.5 到 2.5。原生发送端最多保留 3 个在途视频帧，积压或等待超过 150 ms 时放弃受影响的参考帧链，排空后要求关键帧；同时通过 `VideoPending` 反馈链路上游排空延迟，在自动画质下动态缩放码率并在画面静止 300–500 ms 后触发单帧高清精修。Windows 硬件编码优先选择 NVIDIA / Intel / AMD / DX12 并使用 `IMFDXGIDeviceManager` + `ID3D11VideoProcessor` 零拷贝 VRAM 管线（异常时自动回落至 SSE2 / 缓冲池 CPU 路径）。主控端与被控端对突发指针移动和滚轮事件做保序合并。JPEG 仍逐帧确认，包括 v2 协商后硬件编码失败的回退，并支持静态帧像素比对跳过、静态精修与 4 秒 ACK 超时恢复。
+- 被控端支持「断开后自动锁屏」（`lockOnDisconnect`，默认开启，可在桌面「设置 → 远程实例 → 远程桌面」切换并实时生效）：仅在会话实际进入推流后结束时触发；macOS 在释放按键后、关闭隐私屏保前调用 `SACLockScreenImmediate`（无该符号时回退 `⌃⌘Q`）并轮询确认锁屏再撤屏保，避免桌面短暂暴露；Windows 在恢复显示拓扑后调用 `LockWorkStation()`。
 - 同一连接尝试的直连与 WebSocket 共用 32 位帧序号。忽略迟到和重复的帧，缺少参考帧时暂停输入并请求关键帧。直连时也保持网关 WebSocket 心跳。视频通道连续 2 秒没有有效视频或带时间戳的及时心跳回复时停止输入，在心跳检查时释放按键并请求关键帧，6 秒没有进展则重连。Android 保持 `TextureView` 参与布局，有待显示帧时在后台取出解码结果，最后一次更新不依赖下一帧。
 
 ## Wire contracts
